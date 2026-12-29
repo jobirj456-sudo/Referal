@@ -14,6 +14,7 @@ export const BTN = {
   support: "☎️ Murojaat",
   history: "🧾 To'lovlar tarixi",
   back: "⏪ Orqaga",
+  admin: "👑 Admin panel",
 } as const;
 
 type Style = "primary" | "success" | "danger";
@@ -95,6 +96,15 @@ export const mainKeyboard = {
   ] satisfies ReplyButton[][],
   resize_keyboard: true,
 };
+
+/** The main menu; admins also get the admin panel button. */
+export function mainKeyboardFor(isAdmin: boolean) {
+  if (!isAdmin) return mainKeyboard;
+  return {
+    keyboard: [...mainKeyboard.keyboard, [{ text: BTN.admin, style: "primary" }]] satisfies ReplyButton[][],
+    resize_keyboard: true,
+  };
+}
 
 export const backKeyboard = {
   keyboard: [[{ text: BTN.back, style: "danger" }]] satisfies ReplyButton[][],

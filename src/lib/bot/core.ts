@@ -20,7 +20,7 @@ import {
   formatSum,
   isPlatform,
   lowBalanceText,
-  mainKeyboard,
+  mainKeyboardFor,
   maskId,
   parseAmount,
   parseChannel,
@@ -226,8 +226,14 @@ export function createBot(store: BotStore, tg: TgCall) {
     return true;
   }
 
-  function mainMenu(chatId: number) {
-    return send(chatId, TEXT.mainMenu, { reply_markup: mainKeyboard });
+  /** The menu keyboard for this private chat, where the chat id is the user's id. */
+  async function menuKeyboard(chatId: number) {
+    const { adminIds } = await getSettings();
+    return mainKeyboardFor(adminIds.includes(chatId));
+  }
+
+  async function mainMenu(chatId: number) {
+    return send(chatId, TEXT.mainMenu, { reply_markup: await menuKeyboard(chatId) });
   }
 
   type AdminView = "home" | "admins" | "plat" | "ch" | "pay";
@@ -416,6 +422,10 @@ export function createBot(store: BotStore, tg: TgCall) {
     if (!user) user = await createUser(from, isStart ? parseReferrer(text, from.id) : null);
 
     if (isAdmin && text.startsWith("/") && !isStart && (await adminCommand(chatId, text))) return;
+    if (isAdmin && text === BTN.admin) {
+      await adminCommand(chatId, "/admin");
+      return;
+    }
 
     if (isAdmin && user.state?.startsWith("adm:") && text && !text.startsWith("/")) {
       if (text === BTN.back) {
@@ -510,7 +520,7 @@ export function createBot(store: BotStore, tg: TgCall) {
         ),
       );
       await setState(from.id, null);
-      await send(chatId, TEXT.supportSent, { reply_markup: mainKeyboard });
+      await send(chatId, TEXT.supportSent, { reply_markup: await menuKeyboard(chatId) });
       return;
     }
 
@@ -518,7 +528,7 @@ export function createBot(store: BotStore, tg: TgCall) {
       const platform = user.state.slice(3);
       if (!isPlatform(platform) || !settings.platforms.includes(platform)) {
         await setState(from.id, null);
-        await send(chatId, TEXT.noPlatforms, { reply_markup: mainKeyboard });
+        await send(chatId, TEXT.noPlatforms, { reply_markup: await menuKeyboard(chatId) });
         return;
       }
       if (text.length > 64) {
@@ -535,13 +545,13 @@ export function createBot(store: BotStore, tg: TgCall) {
       );
       if (!request) {
         await setState(from.id, null);
-        await send(chatId, lowBalanceText(settings.minWithdraw), { reply_markup: mainKeyboard });
+        await send(chatId, lowBalanceText(settings.minWithdraw), { reply_markup: await menuKeyboard(chatId) });
         return;
       }
       await send(
         chatId,
         `✅ So'rovingiz qabul qilindi!\n\n🏦 ${platform}\n🔢 Hisob: <code>${escapeHtml(text)}</code>\n💵 ${formatSum(request.amount)}\n\nAdmin tasdiqlagach xabar beramiz.`,
-        { reply_markup: mainKeyboard },
+        { reply_markup: await menuKeyboard(chatId) },
       );
       await Promise.all(
         settings.adminIds.map((adminId) =>
