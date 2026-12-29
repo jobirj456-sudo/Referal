@@ -72,10 +72,22 @@ export function parseBalanceChange(text: string): { tgId: number; amount: number
   return { tgId, amount };
 }
 
-/** Hides the middle of a user id for public posts. */
-export function maskId(id: number): string {
-  const value = String(id);
-  return value.length <= 4 ? value : `${value.slice(0, 3)}***${value.slice(-2)}`;
+/** Hides the middle of an account id for public posts: 635123283 becomes 635***283. */
+export function maskId(id: number | string): string {
+  const value = String(id).trim();
+  return value.length <= 6 ? `${value.slice(0, 1)}***` : `${value.slice(0, 3)}***${value.slice(-3)}`;
+}
+
+/** The public post for one paid withdrawal. */
+export function payoutPost(p: { name: string; amount: number; platform: string; account: string }): string {
+  return (
+    `🔥 <b>PUL CHIQARILDI!</b>\n\n` +
+    `👤 Ism: ${escapeHtml(p.name)}\n` +
+    `💰 Summa: ${formatSum(p.amount)}\n` +
+    `🏦 Bukmeker: ${escapeHtml(p.platform)}\n` +
+    `🆔 ID: ${escapeHtml(maskId(p.account))}\n` +
+    `✅ To'lov muvaffaqiyatli amalga oshirildi!`
+  );
 }
 
 export function referralLink(botUsername: string, userId: number): string {

@@ -3,6 +3,8 @@ import { expect, test } from "bun:test";
 import {
   activePlatforms,
   canWithdraw,
+  maskId,
+  payoutPost,
   parseAmount,
   parseBalanceChange,
   parseChannel,
@@ -39,4 +41,12 @@ test("bonus money needs a user id and a non-zero whole amount", () => {
   expect(parseBalanceChange("123456789 -5000")).toEqual({ tgId: 123456789, amount: -5000 });
   expect(parseBalanceChange("123456789 0")).toBeNull();
   expect(parseBalanceChange("5000")).toBeNull();
+});
+
+test("public posts hide the middle of the account id", () => {
+  expect(maskId("635123283")).toBe("635***283");
+  expect(maskId("12345")).toBe("1***");
+  expect(payoutPost({ name: "Ali", amount: 15000, platform: "1XBET", account: "635123283" })).toContain(
+    "🆔 ID: 635***283",
+  );
 });

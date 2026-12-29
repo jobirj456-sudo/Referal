@@ -21,7 +21,7 @@ import {
   isPlatform,
   lowBalanceText,
   mainKeyboardFor,
-  maskId,
+  payoutPost,
   parseAmount,
   parseBalanceChange,
   parseChannel,
@@ -745,9 +745,15 @@ export function createBot(store: BotStore, tg: TgCall) {
       );
       // Every real payout is announced in the payment channel as soon as it is paid.
       if (paid && settings.payChannelId) {
+        const payee = await findUser(request.tg_id);
         await sendSafe(
           settings.payChannelId,
-          `✅ <b>Pul chiqarildi!</b>\n\n👤 ID: ${maskId(request.tg_id)}\n🏦 ${escapeHtml(request.platform)}\n💵 ${formatSum(request.amount)}`,
+          payoutPost({
+            name: payee?.first_name ?? "Foydalanuvchi",
+            amount: request.amount,
+            platform: request.platform,
+            account: request.account,
+          }),
         );
       }
       return;
