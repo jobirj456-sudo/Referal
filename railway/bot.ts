@@ -22,7 +22,12 @@ const tg: TgCall = async <T>(method: string, body: Record<string, unknown> = {})
 };
 
 const store = await createPgStore(databaseUrl, process.env["ADMIN_IDS"] ?? "8787603995");
-const handleUpdate = createBot(store, tg);
+// Ids in ADMIN_IDS are always admins, even after the list was first saved in the database.
+const ownerIds = (process.env["ADMIN_IDS"] ?? "")
+  .split(",")
+  .map((part) => Number(part.trim()))
+  .filter((id) => Number.isSafeInteger(id) && id > 0);
+const handleUpdate = createBot(store, tg, ownerIds);
 
 // Polling and a webhook cannot both be active: take the bot over from any webhook.
 await tg("deleteWebhook");
