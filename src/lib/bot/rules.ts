@@ -130,15 +130,41 @@ export function mainKeyboardFor(isAdmin: boolean, contestOn = false) {
 
 export const CONTEST_TEXT = "Eng ko'p do'st taklif qilganlar g'olib bo'ladi!";
 
-/** The contest ranking, best first. */
-export function contestBoard(top: { first_name: string | null; count: number }[]): string {
+export const CONTEST_PLACES = 10;
+
+/** Prize amounts for places 1..10 from "50000 30000 20000"; places left out win nothing. */
+export function parsePrizes(text: string): number[] | null {
+  const parts = text.trim().split(/[\s,;]+/).filter(Boolean);
+  if (parts.length === 0 || parts.length > CONTEST_PLACES) return null;
+  if (!parts.every((part) => /^\d{1,9}$/.test(part))) return null;
+  const prizes = parts.map(Number);
+  return prizes.some((prize) => prize > 0) ? prizes : null;
+}
+
+/** The prize list by place, or a note that no prizes are set. */
+export function prizesText(prizes: readonly number[]): string {
+  const lines = prizes
+    .map((prize, index) => (prize > 0 ? `${index + 1}-o'rin — ${formatSum(prize)}` : ""))
+    .filter(Boolean);
+  return lines.length ? lines.join("\n") : "Mukofotlar belgilanmagan.";
+}
+
+/** The contest ranking, best first, with the prize each place wins. */
+export function contestBoard(
+  top: { first_name: string | null; count: number }[],
+  prizes: readonly number[] = [],
+): string {
   if (top.length === 0) return "Hozircha hech kim taklif qilmadi.";
   const medals = ["🥇", "🥈", "🥉"];
   return top
-    .map(
-      (row, index) =>
-        `${medals[index] ?? `${index + 1}.`} ${escapeHtml(row.first_name ?? "Foydalanuvchi")} — ${row.count} ta`,
-    )
+    .slice(0, CONTEST_PLACES)
+    .map((row, index) => {
+      const prize = prizes[index] ?? 0;
+      return (
+        `${medals[index] ?? `${index + 1}.`} ${escapeHtml(row.first_name ?? "Foydalanuvchi")} — ${row.count} ta` +
+        (prize > 0 ? ` (🎁 ${formatSum(prize)})` : "")
+      );
+    })
     .join("\n");
 }
 
@@ -295,7 +321,8 @@ export function adminContestKeyboard(on: boolean) {
           ? { text: "🛑 Konkursni o'chirish", callback_data: "a:con", style: "danger" }
           : { text: "▶️ Konkursni yoqish", callback_data: "a:con", style: "success" },
       ],
-      [{ text: "✏️ Konkurs matni (shartlar, sovrinlar)", callback_data: "a:context" }],
+      [{ text: "💰 Pul mukofotlari (1–10 o'rin)", callback_data: "a:prizes", style: "primary" }],
+      [{ text: "✏️ Konkurs matni (shartlar)", callback_data: "a:context" }],
       backRow,
     ] satisfies InlineButton[][],
   };

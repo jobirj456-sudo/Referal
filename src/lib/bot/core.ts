@@ -1,5 +1,6 @@
 import {
   BTN,
+  CONTEST_PLACES,
   CONTEST_TEXT,
   MIN_WITHDRAW,
   REFERRAL_BONUS,
@@ -28,9 +29,11 @@ import {
   parseAmount,
   parseBalanceChange,
   parseChannel,
+  parsePrizes,
   parseReferrer,
   phoneKeyboard,
   platformsKeyboard,
+  prizesText,
   referralLink,
   shareKeyboard,
   subscribeKeyboard,
@@ -168,6 +171,7 @@ export function createBot(store: BotStore, tg: TgCall) {
       contestOn: map.get("contest_on") === "1",
       contestStart: map.get("contest_start") ?? null,
       contestText: map.get("contest_text") ?? CONTEST_TEXT,
+      contestPrizes: parsePrizes(map.get("contest_prizes") ?? "") ?? [],
       /** The final ranking of the last finished contest, already formatted. */
       contestResult: map.get("contest_result") ?? null,
     };
@@ -287,16 +291,20 @@ export function createBot(store: BotStore, tg: TgCall) {
       case "contest": {
         const board =
           settings.contestOn && settings.contestStart
-            ? contestBoard(await store.contestTop(settings.contestStart, 10))
+            ? contestBoard(
+                await store.contestTop(settings.contestStart, CONTEST_PLACES),
+                settings.contestPrizes,
+              )
             : (settings.contestResult ?? "—");
         return {
           text:
             `🏆 <b>Referal konkurs</b>\n\n` +
             `Holati: ${settings.contestOn ? "✅ yoqilgan" : "🚫 o'chirilgan"}\n\n` +
             `<b>Matn:</b>\n${escapeHtml(settings.contestText)}\n\n` +
+            `<b>Pul mukofotlari:</b>\n${prizesText(settings.contestPrizes)}\n\n` +
             `<b>${settings.contestOn ? "Reyting" : "Oxirgi konkurs natijasi"}:</b>\n${board}\n\n` +
             `Yoqilganda hammaga xabar boradi va menyuda «${BTN.contest}» tugmasi chiqadi. ` +
-            `Har safar yoqilganda hisob noldan boshlanadi.`,
+            `Har safar yoqilganda hisob noldan boshlanadi. O'chirilganda mukofotlar g'oliblar balansiga o'zi tushadi.`,
           reply_markup: adminContestKeyboard(settings.contestOn),
         };
       }
@@ -337,7 +345,9 @@ export function createBot(store: BotStore, tg: TgCall) {
     "adm:user": "🔎 Foydalanuvchining Telegram ID raqamini yuboring.\nNamuna: 123456789",
     "adm:cast":
       "📣 Hamma foydalanuvchilarga yuboriladigan xabarni yuboring (matn, rasm yoki video bo'lishi mumkin).",
-    "adm:context": "🏆 Konkurs matnini yuboring: shartlar, muddat va sovrinlar.",
+    "adm:context": "🏆 Konkurs matnini yuboring: shartlar va muddat.",
+    "adm:prizes":
+      "💰 1-o'rindan boshlab mukofotlarni so'mda, oralarini bo'sh joy bilan yuboring (10 tagacha).\nNamuna: 50000 30000 20000 10000 10000 5000 5000 5000 5000 5000",
     "adm:ch":
       "📢 Majburiy obuna kanalini yuboring.\nNamuna: @kanal\nYopiq kanal uchun: -1001234567890 https://t.me/+havola",
     "adm:pay":
@@ -387,6 +397,11 @@ export function createBot(store: BotStore, tg: TgCall) {
         { reply_markup: adminHomeKeyboard() },
       );
       return;
+    } else if (state === "adm:prizes") {
+      const prizes = parsePrizes(text);
+      if (!prizes) return retry("Faqat sonlar yuboring, 10 tadan ko'p bo'lmasin.");
+      await store.setSetting("contest_prizes", prizes.join(" "));
+      view = "contest";
     } else if (state === "adm:context") {
       if (text.length > 1500) return retry("Matn juda uzun (1500 belgidan oshmasin).");
       await store.setSetting("contest_text", text);
@@ -614,7 +629,7 @@ export function createBot(store: BotStore, tg: TgCall) {
           return;
         }
         const [top, mine, me] = await Promise.all([
-          store.contestTop(settings.contestStart, 10),
+          store.contestTop(settings.contestStart, CONTEST_PLACES),
           store.contestCount(settings.contestStart, from.id),
           tg<{ username: string }>("getMe"),
         ]);
@@ -622,7 +637,8 @@ export function createBot(store: BotStore, tg: TgCall) {
         await send(
           chatId,
           `🏆 <b>Referal konkurs</b>\n\n${escapeHtml(settings.contestText)}\n\n` +
-            `<b>Reyting:</b>\n${contestBoard(top)}\n\n` +
+            `<b>🎁 Mukofotlar:</b>\n${prizesText(settings.contestPrizes)}\n\n` +
+            `<b>Reyting (birinchi ${CONTEST_PLACES} ta):</b>\n${contestBoard(top, settings.contestPrizes)}\n\n` +
             `👥 Sizning konkursdagi takliflaringiz: ${mine} ta\n\n🔗 Havolangiz:\n${link}`,
           { reply_markup: shareKeyboard(link) },
         );
@@ -728,7 +744,7 @@ export function createBot(store: BotStore, tg: TgCall) {
       const [, action = "", ...rest] = data.split(":");
       const arg = rest.join(":");
       let view: AdminView = "home";
-      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay", bal: "adm:bal", user: "adm:user", cast: "adm:cast", context: "adm:context" }[action];
+      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay", bal: "adm:bal", user: "adm:user", cast: "adm:cast", context: "adm:context", prizes: "adm:prizes" }[action];
       if (prompt) {
         await answer();
         await setState(from.id, prompt);
@@ -746,15 +762,30 @@ export function createBot(store: BotStore, tg: TgCall) {
       } else if (action === "con") {
         let notice: string;
         if (settings.contestOn) {
-          const top = settings.contestStart ? await store.contestTop(settings.contestStart, 10) : [];
+          const top = settings.contestStart
+            ? await store.contestTop(settings.contestStart, CONTEST_PLACES)
+            : [];
           await store.deleteSetting("contest_on");
-          await store.setSetting("contest_result", contestBoard(top));
-          notice = `🏁 <b>Referal konkurs yakunlandi!</b>\n\n<b>Natijalar:</b>\n${contestBoard(top)}`;
+          const board = contestBoard(top, settings.contestPrizes);
+          await store.setSetting("contest_result", board);
+          // Winners get their prize on the balance right away.
+          for (const [index, winner] of top.entries()) {
+            const prize = settings.contestPrizes[index] ?? 0;
+            if (prize <= 0) continue;
+            const balance = await store.addBalance(winner.tg_id, prize);
+            if (balance !== null)
+              await sendSafe(
+                winner.tg_id,
+                `🎉 Tabriklaymiz! Konkursda ${index + 1}-o'rinni egalladingiz.\n\n🎁 Hisobingizga ${formatSum(prize)} qo'shildi.\n💵 Balansingiz: ${formatSum(balance)}`,
+              );
+          }
+          notice = `🏁 <b>Referal konkurs yakunlandi!</b>\n\n<b>Natijalar:</b>\n${board}`;
         } else {
           await store.setSetting("contest_start", new Date().toISOString());
           await store.setSetting("contest_on", "1");
           notice =
             `🏆 <b>Referal konkurs boshlandi!</b>\n\n${escapeHtml(settings.contestText)}\n\n` +
+            `<b>🎁 Mukofotlar:</b>\n${prizesText(settings.contestPrizes)}\n\n` +
             `Reytingni menyudagi «${BTN.contest}» tugmasi orqali kuzating.`;
         }
         // Not awaited: the bot keeps answering while everyone is notified.

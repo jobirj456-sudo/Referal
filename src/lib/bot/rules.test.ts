@@ -10,6 +10,7 @@ import {
   parseAmount,
   parseBalanceChange,
   parseChannel,
+  parsePrizes,
 } from "./rules";
 
 test("withdrawal needs at least the minimum the admin set", () => {
@@ -57,4 +58,11 @@ test("the contest button is in the menu only while the contest is on", () => {
   const texts = (on: boolean) => mainKeyboardFor(false, on).keyboard.flat().map((b) => b.text);
   expect(texts(true)).toContain(BTN.contest);
   expect(texts(false)).not.toContain(BTN.contest);
+});
+
+test("the admin sets prizes for up to ten places", () => {
+  expect(parsePrizes("50000 30000 20000")).toEqual([50000, 30000, 20000]);
+  expect(parsePrizes("1 2 3 4 5 6 7 8 9 10 11")).toBeNull();
+  expect(parsePrizes("0 0")).toBeNull();
+  expect(parsePrizes("ming")).toBeNull();
 });
