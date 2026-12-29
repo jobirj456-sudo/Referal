@@ -23,6 +23,7 @@ import {
   mainKeyboardFor,
   maskId,
   parseAmount,
+  parseBalanceChange,
   parseChannel,
   parseReferrer,
   phoneKeyboard,
@@ -69,6 +70,9 @@ export type BotStore = {
     user: Pick<BotUser, "tg_id" | "first_name" | "username" | "referrer_id">,
   ): Promise<void>;
   updateUser(tgId: number, patch: { state?: string | null; phone?: string }): Promise<void>;
+  /** Adds (or takes, when negative) money; null when the user is unknown or would go below zero. */
+  addBalance(tgId: number, amount: number): Promise<number | null>;
+  userIds(): Promise<number[]>;
   channels(): Promise<BotChannel[]>;
   upsertChannel(chatId: string, url: string): Promise<void>;
   deleteChannel(chatId: string): Promise<void>;
@@ -298,6 +302,11 @@ export function createBot(store: BotStore, tg: TgCall) {
     "adm:admin": "👥 Yangi adminning Telegram ID raqamini yuboring.\nNamuna: 123456789",
     "adm:min": "💳 Yangi minimal yechish miqdorini so'mda yuboring.\nNamuna: 10000",
     "adm:bonus": "🎁 Har bir taklif uchun yangi narxni so'mda yuboring.\nNamuna: 500",
+    "adm:bal":
+      "💰 Foydalanuvchi ID raqami va summani yuboring.\nNamuna: 123456789 5000\nAyirish uchun: 123456789 -5000",
+    "adm:user": "🔎 Foydalanuvchining Telegram ID raqamini yuboring.\nNamuna: 123456789",
+    "adm:cast":
+      "📣 Hamma foydalanuvchilarga yuboriladigan xabarni yuboring (matn, rasm yoki video bo'lishi mumkin).",
     "adm:ch":
       "📢 Majburiy obuna kanalini yuboring.\nNamuna: @kanal\nYopiq kanal uchun: -1001234567890 https://t.me/+havola",
     "adm:pay":
@@ -315,6 +324,38 @@ export function createBot(store: BotStore, tg: TgCall) {
       const { adminIds } = await getSettings();
       if (!adminIds.includes(id)) await store.setSetting("admin_ids", [...adminIds, id].join(","));
       view = "admins";
+    } else if (state === "adm:bal") {
+      const change = parseBalanceChange(text);
+      if (!change) return retry("ID va summani to'g'ri yozing.");
+      const balance = await store.addBalance(change.tgId, change.amount);
+      if (balance === null)
+        return retry("Bunday foydalanuvchi yo'q yoki balansida buncha pul yo'q.");
+      await setState(chatId, null);
+      if (change.amount > 0)
+        await sendSafe(
+          change.tgId,
+          `🎁 Hisobingizga ${formatSum(change.amount)} bonus qo'shildi!\n\n💵 Balansingiz: ${formatSum(balance)}`,
+        );
+      await send(
+        chatId,
+        `✅ <code>${change.tgId}</code>: ${change.amount > 0 ? "+" : ""}${formatSum(change.amount)}\n💵 Yangi balans: ${formatSum(balance)}`,
+        { reply_markup: adminHomeKeyboard() },
+      );
+      return;
+    } else if (state === "adm:user") {
+      const target = /^\d{1,15}$/.test(text) ? await findUser(Number(text)) : null;
+      if (!target) return retry("Bunday foydalanuvchi topilmadi.");
+      await setState(chatId, null);
+      await send(
+        chatId,
+        `👤 ${escapeHtml(target.first_name ?? "—")}` +
+          (target.username ? ` (@${escapeHtml(target.username)})` : "") +
+          `\n📞 ${escapeHtml(target.phone ?? "—")}\n` +
+          `${target.registered ? "✅ To'liq ro'yxatdan o'tgan" : "⏳ Ro'yxatdan o'tmagan"}\n` +
+          `🔗 Taklif qilgan: ${target.referrer_id ?? "—"}\n\n${accountText(target)}`,
+        { reply_markup: adminHomeKeyboard() },
+      );
+      return;
     } else if (state === "adm:min" || state === "adm:bonus") {
       const amount = parseAmount(text);
       if (amount === null) return retry("Faqat musbat butun son yuboring.");
@@ -337,6 +378,23 @@ export function createBot(store: BotStore, tg: TgCall) {
     await setState(chatId, null);
     const screen = await adminView(view, chatId);
     await send(chatId, `✅ Saqlandi.\n\n${screen.text}`, { reply_markup: screen.reply_markup });
+  }
+
+  /** Copies one admin message to every user, slowly enough for Telegram's limits. */
+  async function broadcast(adminChatId: number, messageId: number) {
+    const ids = await store.userIds();
+    let delivered = 0;
+    for (const id of ids) {
+      if (id === adminChatId) continue;
+      try {
+        await tg("copyMessage", { chat_id: id, from_chat_id: adminChatId, message_id: messageId });
+        delivered++;
+      } catch {
+        // The user blocked the bot or deleted their account.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    await sendSafe(adminChatId, `📣 Xabar yuborildi: ${delivered} ta foydalanuvchiga yetdi.`);
   }
 
   async function adminCommand(chatId: number, text: string): Promise<boolean> {
@@ -424,6 +482,18 @@ export function createBot(store: BotStore, tg: TgCall) {
     if (isAdmin && text.startsWith("/") && !isStart && (await adminCommand(chatId, text))) return;
     if (isAdmin && text === BTN.admin) {
       await adminCommand(chatId, "/admin");
+      return;
+    }
+
+    if (isAdmin && user.state === "adm:cast" && !text.startsWith("/") && text !== BTN.back) {
+      await setState(from.id, null);
+      await send(chatId, "📣 Yuborish boshlandi. Tugagach natijasini yozaman.", {
+        reply_markup: adminHomeKeyboard(),
+      });
+      // Not awaited: the bot keeps answering users while the broadcast runs.
+      void broadcast(chatId, message.message_id).catch((error) =>
+        console.error("Broadcast failed", error),
+      );
       return;
     }
 
@@ -587,7 +657,7 @@ export function createBot(store: BotStore, tg: TgCall) {
       const [, action = "", ...rest] = data.split(":");
       const arg = rest.join(":");
       let view: AdminView = "home";
-      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay" }[action];
+      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay", bal: "adm:bal", user: "adm:user", cast: "adm:cast" }[action];
       if (prompt) {
         await answer();
         await setState(from.id, prompt);

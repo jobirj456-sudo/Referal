@@ -62,6 +62,16 @@ export function parseChannel(text: string): { chatId: string; url: string } | nu
   return { chatId, url };
 }
 
+/** "123456789 500" or "123456789 -500": a user id and a non-zero balance change, or null. */
+export function parseBalanceChange(text: string): { tgId: number; amount: number } | null {
+  const match = /^(\d{1,15})\s+([+-]?\d{1,9})$/.exec(text.trim());
+  if (!match?.[1] || !match[2]) return null;
+  const tgId = Number(match[1]);
+  const amount = Number(match[2]);
+  if (!Number.isSafeInteger(tgId) || tgId <= 0 || amount === 0) return null;
+  return { tgId, amount };
+}
+
 /** Hides the middle of a user id for public posts. */
 export function maskId(id: number): string {
   const value = String(id);
@@ -213,6 +223,11 @@ export function adminHomeKeyboard() {
         { text: "📢 Majburiy obuna", callback_data: "a:ch", style: "primary" },
         { text: "🧾 To'lov kanali", callback_data: "a:pay", style: "primary" },
       ],
+      [
+        { text: "💰 Bonus pul berish", callback_data: "a:bal", style: "success" },
+        { text: "🔎 Foydalanuvchi", callback_data: "a:user" },
+      ],
+      [{ text: "📣 Hammaga xabar yuborish", callback_data: "a:cast", style: "danger" }],
     ] satisfies InlineButton[][],
   };
 }

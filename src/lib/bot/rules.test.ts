@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 
-import { activePlatforms, canWithdraw, parseAmount, parseChannel } from "./rules";
+import {
+  activePlatforms,
+  canWithdraw,
+  parseAmount,
+  parseBalanceChange,
+  parseChannel,
+} from "./rules";
 
 test("withdrawal needs at least the minimum the admin set", () => {
   expect(canWithdraw(9999, 10000)).toBe(false);
@@ -26,4 +32,11 @@ test("channels are accepted as @name, public link or id with invite link", () =>
   expect(parseChannel("-1001234 https://t.me/+abc")).toEqual({ chatId: "-1001234", url: "https://t.me/+abc" });
   expect(parseChannel("-1001234")).toBeNull();
   expect(parseChannel("kanal")).toBeNull();
+});
+
+test("bonus money needs a user id and a non-zero whole amount", () => {
+  expect(parseBalanceChange("123456789 5000")).toEqual({ tgId: 123456789, amount: 5000 });
+  expect(parseBalanceChange("123456789 -5000")).toEqual({ tgId: 123456789, amount: -5000 });
+  expect(parseBalanceChange("123456789 0")).toBeNull();
+  expect(parseBalanceChange("5000")).toBeNull();
 });

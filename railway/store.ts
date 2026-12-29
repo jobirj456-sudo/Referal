@@ -57,6 +57,16 @@ export async function createPgStore(
       if (patch.phone !== undefined)
         await sql`UPDATE bot_users SET phone = ${patch.phone} WHERE tg_id = ${tgId}`;
     },
+    async addBalance(tgId, amount) {
+      const rows =
+        await sql`UPDATE bot_users SET balance = balance + ${amount}
+          WHERE tg_id = ${tgId} AND balance + ${amount} >= 0 RETURNING balance`;
+      return rows[0] ? Number(rows[0].balance) : null;
+    },
+    async userIds() {
+      const rows = await sql`SELECT tg_id FROM bot_users ORDER BY created_at`;
+      return rows.map((row: Row) => Number(row["tg_id"]));
+    },
     async channels() {
       return await sql`SELECT chat_id, url FROM bot_channels ORDER BY created_at`;
     },
