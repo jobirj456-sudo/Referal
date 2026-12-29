@@ -1,5 +1,6 @@
 import {
   BTN,
+  CONTEST_TEXT,
   MIN_WITHDRAW,
   REFERRAL_BONUS,
   PLATFORMS,
@@ -9,11 +10,13 @@ import {
   activePlatforms,
   adminAdminsKeyboard,
   adminChannelsKeyboard,
+  adminContestKeyboard,
   adminHomeKeyboard,
   adminPayKeyboard,
   adminPlatformsKeyboard,
   backKeyboard,
   canWithdraw,
+  contestBoard,
   decisionKeyboard,
   earnText,
   escapeHtml,
@@ -73,6 +76,12 @@ export type BotStore = {
   /** Adds (or takes, when negative) money; null when the user is unknown or would go below zero. */
   addBalance(tgId: number, amount: number): Promise<number | null>;
   userIds(): Promise<number[]>;
+  /** Who brought the most fully registered users since the given ISO time. */
+  contestTop(
+    since: string,
+    limit: number,
+  ): Promise<{ tg_id: number; first_name: string | null; count: number }[]>;
+  contestCount(since: string, tgId: number): Promise<number>;
   channels(): Promise<BotChannel[]>;
   upsertChannel(chatId: string, url: string): Promise<void>;
   deleteChannel(chatId: string): Promise<void>;
@@ -156,6 +165,11 @@ export function createBot(store: BotStore, tg: TgCall) {
       minWithdraw: amount("min_withdraw", MIN_WITHDRAW),
       bonus: amount("referral_bonus", REFERRAL_BONUS),
       platforms: activePlatforms((map.get("disabled_platforms") ?? "").split(",")),
+      contestOn: map.get("contest_on") === "1",
+      contestStart: map.get("contest_start") ?? null,
+      contestText: map.get("contest_text") ?? CONTEST_TEXT,
+      /** The final ranking of the last finished contest, already formatted. */
+      contestResult: map.get("contest_result") ?? null,
     };
   }
 
@@ -232,15 +246,15 @@ export function createBot(store: BotStore, tg: TgCall) {
 
   /** The menu keyboard for this private chat, where the chat id is the user's id. */
   async function menuKeyboard(chatId: number) {
-    const { adminIds } = await getSettings();
-    return mainKeyboardFor(adminIds.includes(chatId));
+    const { adminIds, contestOn } = await getSettings();
+    return mainKeyboardFor(adminIds.includes(chatId), contestOn);
   }
 
   async function mainMenu(chatId: number) {
     return send(chatId, TEXT.mainMenu, { reply_markup: await menuKeyboard(chatId) });
   }
 
-  type AdminView = "home" | "admins" | "plat" | "ch" | "pay";
+  type AdminView = "home" | "admins" | "plat" | "ch" | "pay" | "contest";
 
   /** One screen of the admin panel, built from the current settings. */
   async function adminView(view: AdminView, selfId: number) {
@@ -268,6 +282,22 @@ export function createBot(store: BotStore, tg: TgCall) {
               : "Kanallar yo'q.") +
             `\n\nOlib tashlash uchun kanal ustiga bosing. Bot kanalda admin bo'lishi kerak.`,
           reply_markup: adminChannelsKeyboard(channels),
+        };
+      }
+      case "contest": {
+        const board =
+          settings.contestOn && settings.contestStart
+            ? contestBoard(await store.contestTop(settings.contestStart, 10))
+            : (settings.contestResult ?? "—");
+        return {
+          text:
+            `🏆 <b>Referal konkurs</b>\n\n` +
+            `Holati: ${settings.contestOn ? "✅ yoqilgan" : "🚫 o'chirilgan"}\n\n` +
+            `<b>Matn:</b>\n${escapeHtml(settings.contestText)}\n\n` +
+            `<b>${settings.contestOn ? "Reyting" : "Oxirgi konkurs natijasi"}:</b>\n${board}\n\n` +
+            `Yoqilganda hammaga xabar boradi va menyuda «${BTN.contest}» tugmasi chiqadi. ` +
+            `Har safar yoqilganda hisob noldan boshlanadi.`,
+          reply_markup: adminContestKeyboard(settings.contestOn),
         };
       }
       case "pay":
@@ -307,6 +337,7 @@ export function createBot(store: BotStore, tg: TgCall) {
     "adm:user": "🔎 Foydalanuvchining Telegram ID raqamini yuboring.\nNamuna: 123456789",
     "adm:cast":
       "📣 Hamma foydalanuvchilarga yuboriladigan xabarni yuboring (matn, rasm yoki video bo'lishi mumkin).",
+    "adm:context": "🏆 Konkurs matnini yuboring: shartlar, muddat va sovrinlar.",
     "adm:ch":
       "📢 Majburiy obuna kanalini yuboring.\nNamuna: @kanal\nYopiq kanal uchun: -1001234567890 https://t.me/+havola",
     "adm:pay":
@@ -356,6 +387,10 @@ export function createBot(store: BotStore, tg: TgCall) {
         { reply_markup: adminHomeKeyboard() },
       );
       return;
+    } else if (state === "adm:context") {
+      if (text.length > 1500) return retry("Matn juda uzun (1500 belgidan oshmasin).");
+      await store.setSetting("contest_text", text);
+      view = "contest";
     } else if (state === "adm:min" || state === "adm:bonus") {
       const amount = parseAmount(text);
       if (amount === null) return retry("Faqat musbat butun son yuboring.");
@@ -395,6 +430,19 @@ export function createBot(store: BotStore, tg: TgCall) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await sendSafe(adminChatId, `📣 Xabar yuborildi: ${delivered} ta foydalanuvchiga yetdi.`);
+  }
+
+  /** Sends one text to every user together with their current menu, so menu buttons update. */
+  async function announce(text: string) {
+    const { adminIds, contestOn } = await getSettings();
+    for (const id of await store.userIds()) {
+      try {
+        await send(id, text, { reply_markup: mainKeyboardFor(adminIds.includes(id), contestOn) });
+      } catch {
+        // The user blocked the bot or deleted their account.
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   }
 
   async function adminCommand(chatId: number, text: string): Promise<boolean> {
@@ -557,6 +605,29 @@ export function createBot(store: BotStore, tg: TgCall) {
         await setState(from.id, null);
         await send(chatId, accountText(user), { reply_markup: accountKeyboard() });
         return;
+      case BTN.contest: {
+        await setState(from.id, null);
+        if (!settings.contestOn || !settings.contestStart) {
+          await send(chatId, "🏆 Hozir konkurs o'tkazilmayapti.", {
+            reply_markup: await menuKeyboard(chatId),
+          });
+          return;
+        }
+        const [top, mine, me] = await Promise.all([
+          store.contestTop(settings.contestStart, 10),
+          store.contestCount(settings.contestStart, from.id),
+          tg<{ username: string }>("getMe"),
+        ]);
+        const link = referralLink(me.username, from.id);
+        await send(
+          chatId,
+          `🏆 <b>Referal konkurs</b>\n\n${escapeHtml(settings.contestText)}\n\n` +
+            `<b>Reyting:</b>\n${contestBoard(top)}\n\n` +
+            `👥 Sizning konkursdagi takliflaringiz: ${mine} ta\n\n🔗 Havolangiz:\n${link}`,
+          { reply_markup: shareKeyboard(link) },
+        );
+        return;
+      }
       case BTN.support:
         await setState(from.id, "support");
         await send(chatId, TEXT.askSupport, { reply_markup: backKeyboard });
@@ -657,15 +728,38 @@ export function createBot(store: BotStore, tg: TgCall) {
       const [, action = "", ...rest] = data.split(":");
       const arg = rest.join(":");
       let view: AdminView = "home";
-      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay", bal: "adm:bal", user: "adm:user", cast: "adm:cast" }[action];
+      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay", bal: "adm:bal", user: "adm:user", cast: "adm:cast", context: "adm:context" }[action];
       if (prompt) {
         await answer();
         await setState(from.id, prompt);
         await send(chatId, `${ADMIN_PROMPT[prompt] ?? ""}\n\nBekor qilish: /admin`);
         return;
       }
-      if (action === "admins" || action === "plat" || action === "ch" || action === "pay") {
+      if (
+        action === "admins" ||
+        action === "plat" ||
+        action === "ch" ||
+        action === "pay" ||
+        action === "contest"
+      ) {
         view = action;
+      } else if (action === "con") {
+        let notice: string;
+        if (settings.contestOn) {
+          const top = settings.contestStart ? await store.contestTop(settings.contestStart, 10) : [];
+          await store.deleteSetting("contest_on");
+          await store.setSetting("contest_result", contestBoard(top));
+          notice = `🏁 <b>Referal konkurs yakunlandi!</b>\n\n<b>Natijalar:</b>\n${contestBoard(top)}`;
+        } else {
+          await store.setSetting("contest_start", new Date().toISOString());
+          await store.setSetting("contest_on", "1");
+          notice =
+            `🏆 <b>Referal konkurs boshlandi!</b>\n\n${escapeHtml(settings.contestText)}\n\n` +
+            `Reytingni menyudagi «${BTN.contest}» tugmasi orqali kuzating.`;
+        }
+        // Not awaited: the bot keeps answering while everyone is notified.
+        void announce(notice).catch((error) => console.error("Contest notice failed", error));
+        view = "contest";
       } else if (action === "deladmin") {
         const id = Number(arg);
         if (id === from.id) {

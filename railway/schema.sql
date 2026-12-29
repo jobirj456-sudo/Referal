@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS bot_users (
   state text,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS registered_at timestamptz;
 CREATE TABLE IF NOT EXISTS bot_channels (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   chat_id text NOT NULL UNIQUE,
@@ -42,7 +43,7 @@ RETURNS bigint LANGUAGE plpgsql AS $fn$
 DECLARE
   v_ref bigint;
 BEGIN
-  UPDATE bot_users SET registered = true
+  UPDATE bot_users SET registered = true, registered_at = now()
    WHERE tg_id = p_tg_id AND registered = false
    RETURNING referrer_id INTO v_ref;
   IF NOT FOUND OR v_ref IS NULL THEN

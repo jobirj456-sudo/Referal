@@ -15,6 +15,7 @@ export const BTN = {
   history: "🧾 To'lovlar tarixi",
   back: "⏪ Orqaga",
   admin: "👑 Admin panel",
+  contest: "🏆 Konkurs",
 } as const;
 
 type Style = "primary" | "success" | "danger";
@@ -119,13 +120,26 @@ export const mainKeyboard = {
   resize_keyboard: true,
 };
 
-/** The main menu; admins also get the admin panel button. */
-export function mainKeyboardFor(isAdmin: boolean) {
-  if (!isAdmin) return mainKeyboard;
-  return {
-    keyboard: [...mainKeyboard.keyboard, [{ text: BTN.admin, style: "primary" }]] satisfies ReplyButton[][],
-    resize_keyboard: true,
-  };
+/** The main menu: the contest button only while a contest runs, the admin button only for admins. */
+export function mainKeyboardFor(isAdmin: boolean, contestOn = false) {
+  const keyboard: ReplyButton[][] = [...mainKeyboard.keyboard];
+  if (contestOn) keyboard.push([{ text: BTN.contest, style: "success" }]);
+  if (isAdmin) keyboard.push([{ text: BTN.admin, style: "primary" }]);
+  return { keyboard, resize_keyboard: true };
+}
+
+export const CONTEST_TEXT = "Eng ko'p do'st taklif qilganlar g'olib bo'ladi!";
+
+/** The contest ranking, best first. */
+export function contestBoard(top: { first_name: string | null; count: number }[]): string {
+  if (top.length === 0) return "Hozircha hech kim taklif qilmadi.";
+  const medals = ["🥇", "🥈", "🥉"];
+  return top
+    .map(
+      (row, index) =>
+        `${medals[index] ?? `${index + 1}.`} ${escapeHtml(row.first_name ?? "Foydalanuvchi")} — ${row.count} ta`,
+    )
+    .join("\n");
 }
 
 export const backKeyboard = {
@@ -239,6 +253,7 @@ export function adminHomeKeyboard() {
         { text: "💰 Bonus pul berish", callback_data: "a:bal", style: "success" },
         { text: "🔎 Foydalanuvchi", callback_data: "a:user" },
       ],
+      [{ text: "🏆 Referal konkurs", callback_data: "a:contest", style: "success" }],
       [{ text: "📣 Hammaga xabar yuborish", callback_data: "a:cast", style: "danger" }],
     ] satisfies InlineButton[][],
   };
@@ -270,6 +285,20 @@ export function adminChannelsKeyboard(channels: { chat_id: string }[]) {
   ]);
   rows.push([{ text: "➕ Kanal qo'shish", callback_data: "a:addch", style: "success" }], backRow);
   return { inline_keyboard: rows };
+}
+
+export function adminContestKeyboard(on: boolean) {
+  return {
+    inline_keyboard: [
+      [
+        on
+          ? { text: "🛑 Konkursni o'chirish", callback_data: "a:con", style: "danger" }
+          : { text: "▶️ Konkursni yoqish", callback_data: "a:con", style: "success" },
+      ],
+      [{ text: "✏️ Konkurs matni (shartlar, sovrinlar)", callback_data: "a:context" }],
+      backRow,
+    ] satisfies InlineButton[][],
+  };
 }
 
 export function adminPayKeyboard(hasChannel: boolean) {

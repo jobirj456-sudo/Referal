@@ -67,6 +67,23 @@ export async function createPgStore(
       const rows = await sql`SELECT tg_id FROM bot_users ORDER BY created_at`;
       return rows.map((row: Row) => Number(row["tg_id"]));
     },
+    async contestTop(since, limit) {
+      const rows = await sql`SELECT r.referrer_id AS tg_id, u.first_name, count(*)::int AS count
+        FROM bot_users r JOIN bot_users u ON u.tg_id = r.referrer_id
+        WHERE r.registered AND r.registered_at >= ${since}::timestamptz
+        GROUP BY r.referrer_id, u.first_name
+        ORDER BY count DESC, min(r.registered_at) LIMIT ${limit}`;
+      return rows.map((row: Row) => ({
+        tg_id: Number(row["tg_id"]),
+        first_name: (row["first_name"] as string | null) ?? null,
+        count: Number(row["count"]),
+      }));
+    },
+    async contestCount(since, tgId) {
+      const [row] = await sql`SELECT count(*)::int AS count FROM bot_users
+        WHERE referrer_id = ${tgId} AND registered AND registered_at >= ${since}::timestamptz`;
+      return Number(row?.count ?? 0);
+    },
     async channels() {
       return await sql`SELECT chat_id, url FROM bot_channels ORDER BY created_at`;
     },

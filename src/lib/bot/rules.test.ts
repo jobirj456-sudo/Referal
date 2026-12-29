@@ -2,7 +2,9 @@ import { expect, test } from "bun:test";
 
 import {
   activePlatforms,
+  BTN,
   canWithdraw,
+  mainKeyboardFor,
   maskId,
   payoutPost,
   parseAmount,
@@ -49,4 +51,10 @@ test("public posts hide the middle of the account id", () => {
   expect(payoutPost({ name: "Ali", amount: 15000, platform: "1XBET", account: "635123283" })).toContain(
     "🆔 ID: 635***283",
   );
+});
+
+test("the contest button is in the menu only while the contest is on", () => {
+  const texts = (on: boolean) => mainKeyboardFor(false, on).keyboard.flat().map((b) => b.text);
+  expect(texts(true)).toContain(BTN.contest);
+  expect(texts(false)).not.toContain(BTN.contest);
 });
