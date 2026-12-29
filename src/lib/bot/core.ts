@@ -2,9 +2,16 @@ import {
   BTN,
   MIN_WITHDRAW,
   REFERRAL_BONUS,
+  PLATFORMS,
   TEXT,
   accountKeyboard,
   accountText,
+  activePlatforms,
+  adminAdminsKeyboard,
+  adminChannelsKeyboard,
+  adminHomeKeyboard,
+  adminPayKeyboard,
+  adminPlatformsKeyboard,
   backKeyboard,
   canWithdraw,
   decisionKeyboard,
@@ -12,7 +19,11 @@ import {
   escapeHtml,
   formatSum,
   isPlatform,
+  lowBalanceText,
   mainKeyboard,
+  maskId,
+  parseAmount,
+  parseChannel,
   parseReferrer,
   phoneKeyboard,
   platformsKeyboard,
@@ -104,7 +115,7 @@ function isUpdate(value: unknown): value is TgUpdate {
 
 /** Builds the update handler on top of a store and a Telegram caller. */
 export function createBot(store: BotStore, tg: TgCall) {
-  function send(chatId: number, text: string, extra: Record<string, unknown> = {}) {
+  function send(chatId: number | string, text: string, extra: Record<string, unknown> = {}) {
     return tg("sendMessage", {
       chat_id: chatId,
       text,
@@ -115,7 +126,7 @@ export function createBot(store: BotStore, tg: TgCall) {
   }
 
   /** For messages to someone other than the sender: they may have blocked the bot. */
-  async function sendSafe(chatId: number, text: string, extra: Record<string, unknown> = {}) {
+  async function sendSafe(chatId: number | string, text: string, extra: Record<string, unknown> = {}) {
     try {
       await send(chatId, text, extra);
     } catch (error) {
@@ -130,7 +141,18 @@ export function createBot(store: BotStore, tg: TgCall) {
       .split(",")
       .map((part) => Number(part.trim()))
       .filter((id) => Number.isSafeInteger(id) && id > 0);
-    return { adminIds, payChannel: map.get("pay_channel") ?? null };
+    const amount = (key: string, fallback: number) => parseAmount(map.get(key) ?? "") ?? fallback;
+    const payChannel = map.get("pay_channel") ?? null;
+    // Older setups saved only the link: a public link still tells us where to post.
+    const publicName = payChannel ? /^https:\/\/t\.me\/([A-Za-z0-9_]{4,})$/.exec(payChannel)?.[1] : null;
+    return {
+      adminIds,
+      payChannel,
+      payChannelId: map.get("pay_channel_id") ?? (publicName ? `@${publicName}` : null),
+      minWithdraw: amount("min_withdraw", MIN_WITHDRAW),
+      bonus: amount("referral_bonus", REFERRAL_BONUS),
+      platforms: activePlatforms((map.get("disabled_platforms") ?? "").split(",")),
+    };
   }
 
   const findUser = (tgId: number) => store.findUser(tgId);
@@ -177,11 +199,12 @@ export function createBot(store: BotStore, tg: TgCall) {
   }
 
   async function completeRegistration(tgId: number) {
-    const data = await store.completeRegistration(tgId, REFERRAL_BONUS);
+    const { bonus } = await getSettings();
+    const data = await store.completeRegistration(tgId, bonus);
     if (data !== null) {
       await sendSafe(
         data,
-        `🎉 Yangi taklif to'liq ro'yxatdan o'tdi!\n\n💵 Hisobingizga ${formatSum(REFERRAL_BONUS)} qo'shildi.`,
+        `🎉 Yangi taklif to'liq ro'yxatdan o'tdi!\n\n💵 Hisobingizga ${formatSum(bonus)} qo'shildi.`,
       );
     }
   }
@@ -207,24 +230,116 @@ export function createBot(store: BotStore, tg: TgCall) {
     return send(chatId, TEXT.mainMenu, { reply_markup: mainKeyboard });
   }
 
+  type AdminView = "home" | "admins" | "plat" | "ch" | "pay";
+
+  /** One screen of the admin panel, built from the current settings. */
+  async function adminView(view: AdminView, selfId: number) {
+    const settings = await getSettings();
+    switch (view) {
+      case "admins":
+        return {
+          text:
+            `👥 <b>Adminlar</b>\n\n${settings.adminIds.map((id) => `<code>${id}</code>`).join("\n")}\n\n` +
+            `Olib tashlash uchun ID ustiga bosing. O'zingizni olib tashlay olmaysiz.`,
+          reply_markup: adminAdminsKeyboard(settings.adminIds, selfId),
+        };
+      case "plat":
+        return {
+          text: "🏦 <b>Bukmekerlar</b>\n\nYoqish yoki o'chirish uchun ustiga bosing.\n✅ — yoqilgan, 🚫 — o'chirilgan.",
+          reply_markup: adminPlatformsKeyboard(settings.platforms),
+        };
+      case "ch": {
+        const channels = await store.channels();
+        return {
+          text:
+            `📢 <b>Majburiy obuna kanallari</b>\n\n` +
+            (channels.length
+              ? channels.map((c) => `${escapeHtml(c.chat_id)} — ${escapeHtml(c.url)}`).join("\n")
+              : "Kanallar yo'q.") +
+            `\n\nOlib tashlash uchun kanal ustiga bosing. Bot kanalda admin bo'lishi kerak.`,
+          reply_markup: adminChannelsKeyboard(channels),
+        };
+      }
+      case "pay":
+        return {
+          text:
+            `🧾 <b>To'lov kanali</b>\n\n` +
+            (settings.payChannel
+              ? `${escapeHtml(settings.payChannelId ?? "")} — ${escapeHtml(settings.payChannel)}`
+              : "Kanal ulanmagan.") +
+            `\n\nHar bir to'langan so'rov shu kanalga avtomatik yoziladi. Bot kanalda admin bo'lishi kerak.`,
+          reply_markup: adminPayKeyboard(settings.payChannel !== null),
+        };
+      default: {
+        const stats = await store.stats();
+        return {
+          text:
+            `👑 <b>Admin panel</b>\n\n` +
+            `👥 Foydalanuvchilar: ${stats.users}\n` +
+            `✅ To'liq ro'yxatdan o'tgan: ${stats.registered}\n` +
+            `⏳ Kutilayotgan to'lovlar: ${stats.pending}\n\n` +
+            `💳 Minimal yechish: ${formatSum(settings.minWithdraw)}\n` +
+            `🎁 Referal narxi: ${formatSum(settings.bonus)}\n` +
+            `🏦 Yoqilgan bukmekerlar: ${settings.platforms.join(", ") || "yo'q"}\n\n` +
+            `Murojaat yoki so'rovga javob berish uchun o'sha xabarga reply qiling.`,
+          reply_markup: adminHomeKeyboard(),
+        };
+      }
+    }
+  }
+
+  const ADMIN_PROMPT: Record<string, string> = {
+    "adm:admin": "👥 Yangi adminning Telegram ID raqamini yuboring.\nNamuna: 123456789",
+    "adm:min": "💳 Yangi minimal yechish miqdorini so'mda yuboring.\nNamuna: 10000",
+    "adm:bonus": "🎁 Har bir taklif uchun yangi narxni so'mda yuboring.\nNamuna: 500",
+    "adm:ch":
+      "📢 Majburiy obuna kanalini yuboring.\nNamuna: @kanal\nYopiq kanal uchun: -1001234567890 https://t.me/+havola",
+    "adm:pay":
+      "🧾 To'lov kanalini yuboring.\nNamuna: @kanal\nYopiq kanal uchun: -1001234567890 https://t.me/+havola",
+  };
+
+  /** Handles the value an admin typed after pressing a panel button. */
+  async function adminInput(chatId: number, state: string, text: string) {
+    const retry = (reason: string) =>
+      send(chatId, `❌ ${reason}\n\n${ADMIN_PROMPT[state] ?? ""}\n\nBekor qilish: /admin`);
+    let view: AdminView = "home";
+    if (state === "adm:admin") {
+      const id = /^\d{1,15}$/.test(text) ? Number(text) : 0;
+      if (!Number.isSafeInteger(id) || id <= 0) return retry("ID raqami noto'g'ri.");
+      const { adminIds } = await getSettings();
+      if (!adminIds.includes(id)) await store.setSetting("admin_ids", [...adminIds, id].join(","));
+      view = "admins";
+    } else if (state === "adm:min" || state === "adm:bonus") {
+      const amount = parseAmount(text);
+      if (amount === null) return retry("Faqat musbat butun son yuboring.");
+      await store.setSetting(state === "adm:min" ? "min_withdraw" : "referral_bonus", String(amount));
+    } else if (state === "adm:ch" || state === "adm:pay") {
+      const channel = parseChannel(text);
+      if (!channel) return retry("Kanal noto'g'ri yozilgan.");
+      if (state === "adm:ch") {
+        await store.upsertChannel(channel.chatId, channel.url);
+        view = "ch";
+      } else {
+        await store.setSetting("pay_channel", channel.url);
+        await store.setSetting("pay_channel_id", channel.chatId);
+        view = "pay";
+      }
+    } else {
+      await setState(chatId, null);
+      return;
+    }
+    await setState(chatId, null);
+    const screen = await adminView(view, chatId);
+    await send(chatId, `✅ Saqlandi.\n\n${screen.text}`, { reply_markup: screen.reply_markup });
+  }
+
   async function adminCommand(chatId: number, text: string): Promise<boolean> {
     const [command = "", arg1, arg2] = text.split(/\s+/);
     switch (command.toLowerCase()) {
       case "/admin": {
-        const stats = await store.stats();
-        await send(
-          chatId,
-          `👑 <b>Admin panel</b>\n\n` +
-            `👥 Foydalanuvchilar: ${stats.users}\n` +
-            `✅ To'liq ro'yxatdan o'tgan: ${stats.registered}\n` +
-            `⏳ Kutilayotgan to'lovlar: ${stats.pending}\n\n` +
-            `<b>Buyruqlar:</b>\n` +
-            `/channels — majburiy kanallar ro'yxati\n` +
-            `/addchannel @kanal — kanal qo'shish (bot kanalda admin bo'lishi kerak)\n` +
-            `/delchannel @kanal — kanalni olib tashlash\n` +
-            `/setpay https://t.me/kanal — to'lovlar kanali (/setpay off — o'chirish)\n\n` +
-            `Murojaat yoki so'rovga javob berish uchun o'sha xabarga reply qiling.`,
-        );
+        await setState(chatId, null);
+        const view = await adminView("home", chatId);
+        await send(chatId, view.text, { reply_markup: view.reply_markup });
         return true;
       }
       case "/channels": {
@@ -269,6 +384,7 @@ export function createBot(store: BotStore, tg: TgCall) {
       case "/setpay": {
         if (arg1 === "off") {
           await store.deleteSetting("pay_channel");
+          await store.deleteSetting("pay_channel_id");
           await send(chatId, "✅ To'lovlar kanali o'chirildi.");
           return true;
         }
@@ -277,6 +393,7 @@ export function createBot(store: BotStore, tg: TgCall) {
           return true;
         }
         await store.setSetting("pay_channel", arg1);
+        await store.deleteSetting("pay_channel_id");
         await send(chatId, "✅ To'lovlar kanali saqlandi.");
         return true;
       }
@@ -299,6 +416,16 @@ export function createBot(store: BotStore, tg: TgCall) {
     if (!user) user = await createUser(from, isStart ? parseReferrer(text, from.id) : null);
 
     if (isAdmin && text.startsWith("/") && !isStart && (await adminCommand(chatId, text))) return;
+
+    if (isAdmin && user.state?.startsWith("adm:") && text && !text.startsWith("/")) {
+      if (text === BTN.back) {
+        await setState(from.id, null);
+        await mainMenu(chatId);
+      } else {
+        await adminInput(chatId, user.state, text);
+      }
+      return;
+    }
 
     const repliedTo = message.reply_to_message?.text;
     if (isAdmin && repliedTo && text && !text.startsWith("/")) {
@@ -333,14 +460,18 @@ export function createBot(store: BotStore, tg: TgCall) {
         await setState(from.id, null);
         const me = await tg<{ username: string }>("getMe");
         const link = referralLink(me.username, from.id);
-        await send(chatId, earnText(link, user.referrals_count), {
+        await send(chatId, earnText(link, user.referrals_count, settings.bonus), {
           reply_markup: shareKeyboard(link),
         });
         return;
       }
       case BTN.withdraw:
         await setState(from.id, null);
-        await send(chatId, TEXT.choosePlatform, { reply_markup: platformsKeyboard() });
+        if (settings.platforms.length === 0) await send(chatId, TEXT.noPlatforms);
+        else
+          await send(chatId, TEXT.choosePlatform, {
+            reply_markup: platformsKeyboard(settings.platforms),
+          });
         return;
       case BTN.account:
         await setState(from.id, null);
@@ -385,16 +516,26 @@ export function createBot(store: BotStore, tg: TgCall) {
 
     if (user.state?.startsWith("wd:") && text) {
       const platform = user.state.slice(3);
-      if (!isPlatform(platform) || text.length > 64) {
+      if (!isPlatform(platform) || !settings.platforms.includes(platform)) {
+        await setState(from.id, null);
+        await send(chatId, TEXT.noPlatforms, { reply_markup: mainKeyboard });
+        return;
+      }
+      if (text.length > 64) {
         await send(chatId, "❌ Hisob raqami noto'g'ri. Qaytadan yuboring.", {
           reply_markup: backKeyboard,
         });
         return;
       }
-      const request = await store.requestWithdrawal(from.id, platform, text, MIN_WITHDRAW);
+      const request = await store.requestWithdrawal(
+        from.id,
+        platform,
+        text,
+        settings.minWithdraw,
+      );
       if (!request) {
         await setState(from.id, null);
-        await send(chatId, TEXT.lowBalance, { reply_markup: mainKeyboard });
+        await send(chatId, lowBalanceText(settings.minWithdraw), { reply_markup: mainKeyboard });
         return;
       }
       await send(
@@ -427,6 +568,72 @@ export function createBot(store: BotStore, tg: TgCall) {
         ...(text ? { text, show_alert: true } : {}),
       });
 
+    if (data.startsWith("a:")) {
+      const settings = await getSettings();
+      if (!settings.adminIds.includes(from.id)) {
+        await answer("Ruxsat yo'q.");
+        return;
+      }
+      const [, action = "", ...rest] = data.split(":");
+      const arg = rest.join(":");
+      let view: AdminView = "home";
+      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay" }[action];
+      if (prompt) {
+        await answer();
+        await setState(from.id, prompt);
+        await send(chatId, `${ADMIN_PROMPT[prompt] ?? ""}\n\nBekor qilish: /admin`);
+        return;
+      }
+      if (action === "admins" || action === "plat" || action === "ch" || action === "pay") {
+        view = action;
+      } else if (action === "deladmin") {
+        const id = Number(arg);
+        if (id === from.id) {
+          await answer("O'zingizni olib tashlay olmaysiz.");
+          return;
+        }
+        await store.setSetting("admin_ids", settings.adminIds.filter((a) => a !== id).join(","));
+        view = "admins";
+      } else if (action === "tg") {
+        const platform = PLATFORMS[Number(arg)];
+        if (platform) {
+          const disabled = PLATFORMS.filter((p) => !settings.platforms.includes(p));
+          const next = disabled.includes(platform)
+            ? disabled.filter((p) => p !== platform)
+            : [...disabled, platform];
+          await store.setSetting("disabled_platforms", next.join(","));
+        }
+        view = "plat";
+      } else if (action === "delch") {
+        await store.deleteChannel(arg);
+        view = "ch";
+      } else if (action === "payoff") {
+        await store.deleteSetting("pay_channel");
+        await store.deleteSetting("pay_channel_id");
+        view = "pay";
+      }
+      await answer();
+      await setState(from.id, null);
+      const screen = await adminView(view, from.id);
+      if (callback.message) {
+        try {
+          await tg("editMessageText", {
+            chat_id: chatId,
+            message_id: callback.message.message_id,
+            text: screen.text,
+            parse_mode: "HTML",
+            link_preview_options: { is_disabled: true },
+            reply_markup: screen.reply_markup,
+          });
+          return;
+        } catch (error) {
+          console.error("Could not update the admin panel message", error);
+        }
+      }
+      await send(chatId, screen.text, { reply_markup: screen.reply_markup });
+      return;
+    }
+
     if (data.startsWith("pay:") || data.startsWith("rej:")) {
       const settings = await getSettings();
       const id = data.slice(4);
@@ -456,6 +663,13 @@ export function createBot(store: BotStore, tg: TgCall) {
           ? `✅ To'lovingiz amalga oshirildi!\n\n🏦 ${escapeHtml(request.platform)}\n💵 ${formatSum(request.amount)}`
           : `❌ Pul yechish so'rovingiz rad etildi.\n\n💵 ${formatSum(request.amount)} balansingizga qaytarildi.`,
       );
+      // Every real payout is announced in the payment channel as soon as it is paid.
+      if (paid && settings.payChannelId) {
+        await sendSafe(
+          settings.payChannelId,
+          `✅ <b>Pul chiqarildi!</b>\n\n👤 ID: ${maskId(request.tg_id)}\n🏦 ${escapeHtml(request.platform)}\n💵 ${formatSum(request.amount)}`,
+        );
+      }
       return;
     }
 
@@ -491,18 +705,23 @@ export function createBot(store: BotStore, tg: TgCall) {
         await gate(user, chatId);
         return;
       }
+      const settings = await getSettings();
       if (data === "wdmenu") {
         await answer();
-        await send(chatId, TEXT.choosePlatform, { reply_markup: platformsKeyboard() });
+        if (settings.platforms.length === 0) await send(chatId, TEXT.noPlatforms);
+        else
+          await send(chatId, TEXT.choosePlatform, {
+            reply_markup: platformsKeyboard(settings.platforms),
+          });
         return;
       }
       const platform = data.slice(3);
-      if (!isPlatform(platform)) {
-        await answer();
+      if (!isPlatform(platform) || !settings.platforms.includes(platform)) {
+        await answer(TEXT.noPlatforms);
         return;
       }
-      if (!canWithdraw(user.balance)) {
-        await answer(TEXT.lowBalance);
+      if (!canWithdraw(user.balance, settings.minWithdraw)) {
+        await answer(lowBalanceText(settings.minWithdraw));
         return;
       }
       await answer();

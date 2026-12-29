@@ -1,5 +1,6 @@
 // Pure bot rules, texts and keyboards. No I/O here so the rules stay testable.
 
+// Defaults; admins can change both in the admin panel.
 export const REFERRAL_BONUS = 500;
 export const MIN_WITHDRAW = 10000;
 export const PLATFORMS = ["1XBET", "Coldbet", "Xparibet", "Melbet"] as const;
@@ -32,8 +33,38 @@ export function parseReferrer(text: string, selfId: number): number | null {
   return id;
 }
 
-export function canWithdraw(balance: number): boolean {
-  return balance >= MIN_WITHDRAW;
+export function canWithdraw(balance: number, min: number = MIN_WITHDRAW): boolean {
+  return balance >= min;
+}
+
+/** Platforms users may withdraw to: all of them except the ones admins switched off. */
+export function activePlatforms(disabled: readonly string[]): Platform[] {
+  return PLATFORMS.filter((p) => !disabled.includes(p));
+}
+
+/** A whole positive amount in so'm, or null. */
+export function parseAmount(text: string): number | null {
+  const value = text.trim();
+  if (!/^\d{1,9}$/.test(value)) return null;
+  const amount = Number(value);
+  return amount > 0 ? amount : null;
+}
+
+/** "@kanal", "https://t.me/kanal" or "-100123 https://t.me/+invite" as a channel, or null. */
+export function parseChannel(text: string): { chatId: string; url: string } | null {
+  const [first = "", link] = text.trim().split(/\s+/);
+  const name = /^https:\/\/t\.me\/([A-Za-z0-9_]{4,})$/.exec(first)?.[1];
+  const chatId = name ? `@${name}` : first;
+  if (!/^(@[A-Za-z0-9_]{4,}|-100\d+)$/.test(chatId)) return null;
+  const url = link ?? (chatId.startsWith("@") ? `https://t.me/${chatId.slice(1)}` : null);
+  if (!url || !/^https:\/\/t\.me\//.test(url)) return null;
+  return { chatId, url };
+}
+
+/** Hides the middle of a user id for public posts. */
+export function maskId(id: number): string {
+  const value = String(id);
+  return value.length <= 4 ? value : `${value.slice(0, 3)}***${value.slice(-2)}`;
 }
 
 export function referralLink(botUsername: string, userId: number): string {
@@ -78,8 +109,8 @@ export function subscribeKeyboard(channels: { url: string }[]) {
   return { inline_keyboard: rows };
 }
 
-export function platformsKeyboard() {
-  const rows: InlineButton[][] = PLATFORMS.map((p) => [
+export function platformsKeyboard(platforms: readonly Platform[] = PLATFORMS) {
+  const rows: InlineButton[][] = platforms.map((p) => [
     { text: p, callback_data: `wd:${p}`, style: "primary" },
   ]);
   return { inline_keyboard: rows };
@@ -123,14 +154,18 @@ export const TEXT = {
   askSupport: "📝 Murojaat matnini yozib yuboring.",
   supportSent: "✅ Murojaatingiz adminga yuborildi. Tez orada javob beramiz.",
   noPayChannel: "⚠️ To'lov kanali mavjud emas!",
-  lowBalance: `⚠️ Hisobingizda yetarli mablag' mavjud emas!\n\nMinimal yechib olish miqdori: ${MIN_WITHDRAW} so'm.`,
+  noPlatforms: "⚠️ Hozircha pul yechish yo'nalishlari yopiq.",
 } as const;
 
-export function earnText(link: string, referrals: number): string {
+export function lowBalanceText(min: number): string {
+  return `⚠️ Hisobingizda yetarli mablag' mavjud emas!\n\nMinimal yechib olish miqdori: ${min} so'm.`;
+}
+
+export function earnText(link: string, referrals: number, bonus: number): string {
   return (
     `🔗 <b>Sizning taklif havolangiz:</b>\n\n${link}\n\n` +
     `Yuqoridagi taklif havolangizni do'stlaringizga tarqating va har bir to'liq ro'yxatdan o'tgan ` +
-    `taklifingiz uchun ${REFERRAL_BONUS} so'm hisobingizga qo'shiladi.\n\n` +
+    `taklifingiz uchun ${bonus} so'm hisobingizga qo'shiladi.\n\n` +
     `👥 <b>Takliflaringiz:</b> ${referrals} ta`
   );
 }
@@ -147,4 +182,71 @@ export function accountText(u: {
     `👥 <b>Takliflaringiz:</b> ${u.referrals_count} ta\n\n` +
     `💳 <b>Yechib olgan pullaringiz:</b> ${formatSum(u.withdrawn)}`
   );
+}
+
+// ---- Admin panel keyboards ----
+
+const backRow: InlineButton[] = [{ text: "⏪ Panelga qaytish", callback_data: "a:home" }];
+
+export function adminHomeKeyboard() {
+  return {
+    inline_keyboard: [
+      [
+        { text: "👥 Adminlar", callback_data: "a:admins", style: "primary" },
+        { text: "🏦 Bukmekerlar", callback_data: "a:plat", style: "primary" },
+      ],
+      [
+        { text: "💳 Minimal yechish", callback_data: "a:min" },
+        { text: "🎁 Referal narxi", callback_data: "a:bonus" },
+      ],
+      [
+        { text: "📢 Majburiy obuna", callback_data: "a:ch", style: "primary" },
+        { text: "🧾 To'lov kanali", callback_data: "a:pay", style: "primary" },
+      ],
+    ] satisfies InlineButton[][],
+  };
+}
+
+export function adminAdminsKeyboard(adminIds: number[], selfId: number) {
+  const rows: InlineButton[][] = adminIds
+    .filter((id) => id !== selfId)
+    .map((id) => [{ text: `❌ ${id}`, callback_data: `a:deladmin:${id}`, style: "danger" }]);
+  rows.push([{ text: "➕ Admin qo'shish", callback_data: "a:addadmin", style: "success" }], backRow);
+  return { inline_keyboard: rows };
+}
+
+export function adminPlatformsKeyboard(active: readonly Platform[]) {
+  const rows: InlineButton[][] = PLATFORMS.map((p, index) => [
+    {
+      text: `${active.includes(p) ? "✅" : "🚫"} ${p}`,
+      callback_data: `a:tg:${index}`,
+      style: active.includes(p) ? "success" : "danger",
+    },
+  ]);
+  rows.push(backRow);
+  return { inline_keyboard: rows };
+}
+
+export function adminChannelsKeyboard(channels: { chat_id: string }[]) {
+  const rows: InlineButton[][] = channels.map((c) => [
+    { text: `❌ ${c.chat_id}`, callback_data: `a:delch:${c.chat_id}`, style: "danger" },
+  ]);
+  rows.push([{ text: "➕ Kanal qo'shish", callback_data: "a:addch", style: "success" }], backRow);
+  return { inline_keyboard: rows };
+}
+
+export function adminPayKeyboard(hasChannel: boolean) {
+  const rows: InlineButton[][] = [
+    [
+      {
+        text: hasChannel ? "✏️ Kanalni almashtirish" : "➕ Kanal qo'shish",
+        callback_data: "a:setpay",
+        style: "success",
+      },
+    ],
+  ];
+  if (hasChannel)
+    rows.push([{ text: "❌ Kanalni o'chirish", callback_data: "a:payoff", style: "danger" }]);
+  rows.push(backRow);
+  return { inline_keyboard: rows };
 }
