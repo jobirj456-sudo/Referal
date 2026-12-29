@@ -64,13 +64,13 @@ export async function createPgStore(
       return rows[0] ? Number(rows[0].balance) : null;
     },
     async userIds() {
-      const rows = await sql`SELECT tg_id FROM bot_users ORDER BY created_at`;
+      const rows = await sql`SELECT tg_id FROM bot_users WHERE NOT blocked ORDER BY created_at`;
       return rows.map((row: Row) => Number(row["tg_id"]));
     },
     async contestTop(since, limit) {
       const rows = await sql`SELECT r.referrer_id AS tg_id, u.first_name, count(*)::int AS count
         FROM bot_users r JOIN bot_users u ON u.tg_id = r.referrer_id
-        WHERE r.registered AND r.registered_at >= ${since}::timestamptz
+        WHERE r.registered AND NOT u.blocked AND r.registered_at >= ${since}::timestamptz
         GROUP BY r.referrer_id, u.first_name
         ORDER BY count DESC, min(r.registered_at) LIMIT ${limit}`;
       return rows.map((row: Row) => ({
@@ -95,10 +95,38 @@ export async function createPgStore(
     },
     async stats() {
       const [row] = await sql`SELECT
-        (SELECT count(*)::int FROM bot_users) AS users,
-        (SELECT count(*)::int FROM bot_users WHERE registered) AS registered,
-        (SELECT count(*)::int FROM bot_withdrawals WHERE status = 'pending') AS pending`;
+        count(*)::int AS users,
+        count(*) FILTER (WHERE registered)::int AS registered,
+        count(*) FILTER (WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tashkent') AT TIME ZONE 'Asia/Tashkent')::int AS today,
+        count(*) FILTER (WHERE created_at >= now() - interval '7 days')::int AS week,
+        count(*) FILTER (WHERE blocked)::int AS blocked,
+        COALESCE(sum(balance), 0)::int AS balances,
+        COALESCE(sum(withdrawn), 0)::int AS paid,
+        (SELECT count(*)::int FROM bot_withdrawals WHERE status = 'pending') AS pending,
+        (SELECT COALESCE(sum(amount), 0)::int FROM bot_withdrawals WHERE status = 'pending') AS "pendingSum"
+        FROM bot_users`;
       return row;
+    },
+    async pendingWithdrawals(limit) {
+      const rows =
+        await sql`SELECT * FROM bot_withdrawals WHERE status = 'pending' ORDER BY created_at LIMIT ${limit}`;
+      return rows.map((row: Row) => toWithdrawal(row)!);
+    },
+    async topReferrers(limit) {
+      const rows = await sql`SELECT tg_id, first_name, referrals_count FROM bot_users
+        WHERE referrals_count > 0 AND NOT blocked ORDER BY referrals_count DESC, created_at LIMIT ${limit}`;
+      return rows.map((row: Row) => ({
+        tg_id: Number(row["tg_id"]),
+        first_name: (row["first_name"] as string | null) ?? null,
+        count: Number(row["referrals_count"]),
+      }));
+    },
+    async findByUsername(username) {
+      const rows = await sql`SELECT * FROM bot_users WHERE lower(username) = lower(${username}) LIMIT 1`;
+      return rows[0] ? toUser(rows[0]) : null;
+    },
+    async setBlocked(tgId, blocked) {
+      await sql`UPDATE bot_users SET blocked = ${blocked} WHERE tg_id = ${tgId}`;
     },
     async completeRegistration(tgId, bonus) {
       const [row] = await sql`SELECT bot_complete_registration(${tgId}, ${bonus}) AS ref`;

@@ -227,6 +227,7 @@ export const TEXT = {
   supportSent: "✅ Murojaatingiz adminga yuborildi. Tez orada javob beramiz.",
   noPayChannel: "⚠️ To'lov kanali mavjud emas!",
   noPlatforms: "⚠️ Hozircha pul yechish yo'nalishlari yopiq.",
+  blocked: "⛔️ Siz botdan foydalanishdan bloklangansiz.",
 } as const;
 
 export function lowBalanceText(min: number): string {
@@ -260,13 +261,36 @@ export function accountText(u: {
 
 const backRow: InlineButton[] = [{ text: "⏪ Panelga qaytish", callback_data: "a:home" }];
 
-export function adminHomeKeyboard() {
+export function adminHomeKeyboard(pending = 0) {
   return {
     inline_keyboard: [
       [
-        { text: "👥 Adminlar", callback_data: "a:admins", style: "primary" },
-        { text: "🏦 Bukmekerlar", callback_data: "a:plat", style: "primary" },
+        {
+          text: `⏳ To'lov so'rovlari${pending ? ` (${pending})` : ""}`,
+          callback_data: "a:pending",
+          style: pending ? "danger" : "primary",
+        },
       ],
+      [
+        { text: "📊 Statistika", callback_data: "a:stats", style: "primary" },
+        { text: "🔎 Foydalanuvchi", callback_data: "a:user", style: "primary" },
+      ],
+      [
+        { text: "💰 Bonus pul berish", callback_data: "a:bal", style: "success" },
+        { text: "🏆 Konkurs", callback_data: "a:contest", style: "success" },
+      ],
+      [{ text: "📣 Hammaga xabar yuborish", callback_data: "a:cast" }],
+      [
+        { text: "⚙️ Sozlamalar", callback_data: "a:settings" },
+        { text: "🔄 Yangilash", callback_data: "a:home" },
+      ],
+    ] satisfies InlineButton[][],
+  };
+}
+
+export function adminSettingsKeyboard() {
+  return {
+    inline_keyboard: [
       [
         { text: "💳 Minimal yechish", callback_data: "a:min" },
         { text: "🎁 Referal narxi", callback_data: "a:bonus" },
@@ -276,13 +300,62 @@ export function adminHomeKeyboard() {
         { text: "🧾 To'lov kanali", callback_data: "a:pay", style: "primary" },
       ],
       [
-        { text: "💰 Bonus pul berish", callback_data: "a:bal", style: "success" },
-        { text: "🔎 Foydalanuvchi", callback_data: "a:user" },
+        { text: "👥 Adminlar", callback_data: "a:admins", style: "primary" },
+        { text: "🏦 Bukmekerlar", callback_data: "a:plat", style: "primary" },
       ],
-      [{ text: "🏆 Referal konkurs", callback_data: "a:contest", style: "success" }],
-      [{ text: "📣 Hammaga xabar yuborish", callback_data: "a:cast", style: "danger" }],
+      backRow,
     ] satisfies InlineButton[][],
   };
+}
+
+export function adminStatsKeyboard() {
+  return {
+    inline_keyboard: [[{ text: "🔄 Yangilash", callback_data: "a:stats" }], backRow],
+  };
+}
+
+export function adminUserKeyboard(userId: number, blocked: boolean) {
+  return {
+    inline_keyboard: [
+      [{ text: "💰 Balansni o'zgartirish", callback_data: `a:balu:${userId}`, style: "success" }],
+      [
+        blocked
+          ? { text: "✅ Blokdan chiqarish", callback_data: `a:unblock:${userId}`, style: "success" }
+          : { text: "⛔️ Bloklash", callback_data: `a:block:${userId}`, style: "danger" },
+      ],
+      backRow,
+    ] satisfies InlineButton[][],
+  };
+}
+
+export function adminCancelKeyboard() {
+  return { inline_keyboard: [[{ text: "✖️ Bekor qilish", callback_data: "a:home" }]] };
+}
+
+export function adminBroadcastKeyboard(messageId: number) {
+  return {
+    inline_keyboard: [
+      [
+        { text: "✅ Yuborish", callback_data: `a:castok:${messageId}`, style: "success" },
+        { text: "✖️ Bekor qilish", callback_data: "a:home", style: "danger" },
+      ],
+    ] satisfies InlineButton[][],
+  };
+}
+
+export function adminContestConfirmKeyboard(on: boolean) {
+  return {
+    inline_keyboard: [
+      [
+        { text: "✅ Ha", callback_data: `a:conyes:${on ? "stop" : "start"}`, style: "success" },
+        { text: "✖️ Yo'q", callback_data: "a:contest", style: "danger" },
+      ],
+    ] satisfies InlineButton[][],
+  };
+}
+
+export function percent(part: number, total: number): string {
+  return `${total ? Math.round((part / total) * 100) : 0}%`;
 }
 
 export function adminAdminsKeyboard(adminIds: number[], selfId: number) {

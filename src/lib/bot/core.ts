@@ -10,6 +10,13 @@ import {
   accountText,
   activePlatforms,
   adminAdminsKeyboard,
+  adminBroadcastKeyboard,
+  adminCancelKeyboard,
+  adminContestConfirmKeyboard,
+  adminSettingsKeyboard,
+  adminStatsKeyboard,
+  adminUserKeyboard,
+  percent,
   adminChannelsKeyboard,
   adminContestKeyboard,
   adminHomeKeyboard,
@@ -50,6 +57,7 @@ export type BotUser = {
   withdrawn: number;
   referrals_count: number;
   state: string | null;
+  blocked: boolean;
 };
 export type BotWithdrawal = {
   id: string;
@@ -59,6 +67,17 @@ export type BotWithdrawal = {
   amount: number;
 };
 export type BotChannel = { chat_id: string; url: string };
+export type BotStats = {
+  users: number;
+  registered: number;
+  today: number;
+  week: number;
+  blocked: number;
+  balances: number;
+  paid: number;
+  pending: number;
+  pendingSum: number;
+};
 
 /** Calls one Telegram Bot API method and returns its result. */
 export type TgCall = <T = unknown>(method: string, body?: Record<string, unknown>) => Promise<T>;
@@ -88,7 +107,14 @@ export type BotStore = {
   channels(): Promise<BotChannel[]>;
   upsertChannel(chatId: string, url: string): Promise<void>;
   deleteChannel(chatId: string): Promise<void>;
-  stats(): Promise<{ users: number; registered: number; pending: number }>;
+  stats(): Promise<BotStats>;
+  /** Oldest first. */
+  pendingWithdrawals(limit: number): Promise<BotWithdrawal[]>;
+  topReferrers(
+    limit: number,
+  ): Promise<{ tg_id: number; first_name: string | null; count: number }[]>;
+  findByUsername(username: string): Promise<BotUser | null>;
+  setBlocked(tgId: number, blocked: boolean): Promise<void>;
   /** Marks the user registered and pays the referrer once; returns the referrer's id if paid. */
   completeRegistration(tgId: number, bonus: number): Promise<number | null>;
   /** Moves the whole balance into a pending request; null when below the minimum. */
@@ -119,6 +145,9 @@ type TgCallback = {
 };
 type TgUpdate = { update_id: number; message?: TgMessage; callback_query?: TgCallback };
 
+const USER_BALANCE_PROMPT =
+  "💰 Summani yuboring.\nQo'shish: 5000\nAyirish: -5000";
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isUpdate(value: unknown): value is TgUpdate {
@@ -130,7 +159,7 @@ function isUpdate(value: unknown): value is TgUpdate {
 }
 
 /** Builds the update handler on top of a store and a Telegram caller. */
-export function createBot(store: BotStore, tg: TgCall) {
+export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) {
   function send(chatId: number | string, text: string, extra: Record<string, unknown> = {}) {
     return tg("sendMessage", {
       chat_id: chatId,
@@ -153,10 +182,11 @@ export function createBot(store: BotStore, tg: TgCall) {
   async function getSettings() {
     const rows = await store.settings();
     const map = new Map(rows.map((row) => [row.key, row.value]));
-    const adminIds = (map.get("admin_ids") ?? "")
+    const savedIds = (map.get("admin_ids") ?? "")
       .split(",")
       .map((part) => Number(part.trim()))
       .filter((id) => Number.isSafeInteger(id) && id > 0);
+    const adminIds = [...new Set([...ownerIds, ...savedIds])];
     const amount = (key: string, fallback: number) => parseAmount(map.get(key) ?? "") ?? fallback;
     const payChannel = map.get("pay_channel") ?? null;
     // Older setups saved only the link: a public link still tells us where to post.
@@ -258,7 +288,7 @@ export function createBot(store: BotStore, tg: TgCall) {
     return send(chatId, TEXT.mainMenu, { reply_markup: await menuKeyboard(chatId) });
   }
 
-  type AdminView = "home" | "admins" | "plat" | "ch" | "pay" | "contest";
+  type AdminView = "home" | "settings" | "stats" | "admins" | "plat" | "ch" | "pay" | "contest";
 
   /** One screen of the admin panel, built from the current settings. */
   async function adminView(view: AdminView, selfId: number) {
@@ -269,7 +299,10 @@ export function createBot(store: BotStore, tg: TgCall) {
           text:
             `👥 <b>Adminlar</b>\n\n${settings.adminIds.map((id) => `<code>${id}</code>`).join("\n")}\n\n` +
             `Olib tashlash uchun ID ustiga bosing. O'zingizni olib tashlay olmaysiz.`,
-          reply_markup: adminAdminsKeyboard(settings.adminIds, selfId),
+          reply_markup: adminAdminsKeyboard(
+            settings.adminIds.filter((id) => !ownerIds.includes(id)),
+            selfId,
+          ),
         };
       case "plat":
         return {
@@ -318,22 +351,71 @@ export function createBot(store: BotStore, tg: TgCall) {
             `\n\nHar bir to'langan so'rov shu kanalga avtomatik yoziladi. Bot kanalda admin bo'lishi kerak.`,
           reply_markup: adminPayKeyboard(settings.payChannel !== null),
         };
+      case "settings":
+        return {
+          text:
+            `⚙️ <b>Sozlamalar</b>\n\n` +
+            `💳 Minimal yechish: <b>${formatSum(settings.minWithdraw)}</b>\n` +
+            `🎁 Referal narxi: <b>${formatSum(settings.bonus)}</b>\n` +
+            `🏦 Bukmekerlar: ${settings.platforms.join(", ") || "yo'q"}\n` +
+            `🧾 To'lov kanali: ${settings.payChannel ? escapeHtml(settings.payChannel) : "ulanmagan"}\n` +
+            `👥 Adminlar: ${settings.adminIds.length} ta`,
+          reply_markup: adminSettingsKeyboard(),
+        };
+      case "stats": {
+        const [stats, top] = await Promise.all([store.stats(), store.topReferrers(10)]);
+        return {
+          text:
+            `📊 <b>Statistika</b>\n\n` +
+            `<b>Foydalanuvchilar</b>\n` +
+            `Jami: ${stats.users}\n` +
+            `Ro'yxatdan o'tgan: ${stats.registered} (${percent(stats.registered, stats.users)})\n` +
+            `Bugun: +${stats.today}\n` +
+            `7 kunda: +${stats.week}\n` +
+            `Bloklangan: ${stats.blocked}\n\n` +
+            `<b>Pul</b>\n` +
+            `Balanslarda: ${formatSum(stats.balances)}\n` +
+            `Kutilayotgan: ${formatSum(stats.pendingSum)} (${stats.pending} ta)\n` +
+            `To'langan: ${formatSum(stats.paid)}\n\n` +
+            `<b>Eng faol taklif qiluvchilar</b>\n` +
+            (top.length
+              ? top
+                  .map(
+                    (row, i) =>
+                      `${i + 1}. ${escapeHtml(row.first_name ?? "Foydalanuvchi")} (<code>${row.tg_id}</code>): ${row.count} ta`,
+                  )
+                  .join("\n")
+              : "Hozircha yo'q."),
+          reply_markup: adminStatsKeyboard(),
+        };
+      }
       default: {
         const stats = await store.stats();
         return {
           text:
             `👑 <b>Admin panel</b>\n\n` +
-            `👥 Foydalanuvchilar: ${stats.users}\n` +
-            `✅ To'liq ro'yxatdan o'tgan: ${stats.registered}\n` +
-            `⏳ Kutilayotgan to'lovlar: ${stats.pending}\n\n` +
-            `💳 Minimal yechish: ${formatSum(settings.minWithdraw)}\n` +
-            `🎁 Referal narxi: ${formatSum(settings.bonus)}\n` +
-            `🏦 Yoqilgan bukmekerlar: ${settings.platforms.join(", ") || "yo'q"}\n\n` +
-            `Murojaat yoki so'rovga javob berish uchun o'sha xabarga reply qiling.`,
-          reply_markup: adminHomeKeyboard(),
+            `👥 Foydalanuvchilar: <b>${stats.users}</b> (bugun +${stats.today})\n` +
+            `✅ Ro'yxatdan o'tgan: <b>${stats.registered}</b>\n` +
+            `⏳ Kutilayotgan to'lovlar: <b>${stats.pending}</b> ta, ${formatSum(stats.pendingSum)}\n` +
+            `💸 Jami to'langan: <b>${formatSum(stats.paid)}</b>\n\n` +
+            `Murojaatga javob berish uchun o'sha xabarga reply qiling.`,
+          reply_markup: adminHomeKeyboard(stats.pending),
         };
       }
     }
+  }
+
+  async function userCard(chatId: number, target: BotUser) {
+    await send(
+      chatId,
+      `👤 <b>${escapeHtml(target.first_name ?? "—")}</b>` +
+        (target.username ? ` (@${escapeHtml(target.username)})` : "") +
+        `\n📞 ${escapeHtml(target.phone ?? "—")}\n` +
+        `${target.registered ? "✅ To'liq ro'yxatdan o'tgan" : "⏳ Ro'yxatdan o'tmagan"}\n` +
+        `${target.blocked ? "⛔️ <b>Bloklangan</b>\n" : ""}` +
+        `🔗 Taklif qilgan: ${target.referrer_id ?? "—"}\n\n${accountText(target)}`,
+      { reply_markup: adminUserKeyboard(target.tg_id, target.blocked) },
+    );
   }
 
   const ADMIN_PROMPT: Record<string, string> = {
@@ -342,7 +424,7 @@ export function createBot(store: BotStore, tg: TgCall) {
     "adm:bonus": "🎁 Har bir taklif uchun yangi narxni so'mda yuboring.\nNamuna: 500",
     "adm:bal":
       "💰 Foydalanuvchi ID raqami va summani yuboring.\nNamuna: 123456789 5000\nAyirish uchun: 123456789 -5000",
-    "adm:user": "🔎 Foydalanuvchining Telegram ID raqamini yuboring.\nNamuna: 123456789",
+    "adm:user": "🔎 Foydalanuvchining ID raqami yoki @username ini yuboring.\nNamuna: 123456789",
     "adm:cast":
       "📣 Hamma foydalanuvchilarga yuboriladigan xabarni yuboring (matn, rasm yoki video bo'lishi mumkin).",
     "adm:context": "🏆 Konkurs matnini yuboring: shartlar va muddat.",
@@ -357,15 +439,21 @@ export function createBot(store: BotStore, tg: TgCall) {
   /** Handles the value an admin typed after pressing a panel button. */
   async function adminInput(chatId: number, state: string, text: string) {
     const retry = (reason: string) =>
-      send(chatId, `❌ ${reason}\n\n${ADMIN_PROMPT[state] ?? ""}\n\nBekor qilish: /admin`);
+      send(chatId, `❌ ${reason}\n\n${ADMIN_PROMPT[state] ?? USER_BALANCE_PROMPT}`, {
+        reply_markup: adminCancelKeyboard(),
+      });
     let view: AdminView = "home";
+    // "Change balance" on a user card: only the amount is typed, the id comes from the state.
+    if (state.startsWith("adm:balu:")) {
+      text = `${state.slice("adm:balu:".length)} ${text}`;
+    }
     if (state === "adm:admin") {
       const id = /^\d{1,15}$/.test(text) ? Number(text) : 0;
       if (!Number.isSafeInteger(id) || id <= 0) return retry("ID raqami noto'g'ri.");
       const { adminIds } = await getSettings();
       if (!adminIds.includes(id)) await store.setSetting("admin_ids", [...adminIds, id].join(","));
       view = "admins";
-    } else if (state === "adm:bal") {
+    } else if (state === "adm:bal" || state.startsWith("adm:balu:")) {
       const change = parseBalanceChange(text);
       if (!change) return retry("ID va summani to'g'ri yozing.");
       const balance = await store.addBalance(change.tgId, change.amount);
@@ -380,22 +468,18 @@ export function createBot(store: BotStore, tg: TgCall) {
       await send(
         chatId,
         `✅ <code>${change.tgId}</code>: ${change.amount > 0 ? "+" : ""}${formatSum(change.amount)}\n💵 Yangi balans: ${formatSum(balance)}`,
-        { reply_markup: adminHomeKeyboard() },
+        { reply_markup: adminUserKeyboard(change.tgId, false) },
       );
       return;
     } else if (state === "adm:user") {
-      const target = /^\d{1,15}$/.test(text) ? await findUser(Number(text)) : null;
+      const target = /^\d{1,15}$/.test(text)
+        ? await findUser(Number(text))
+        : /^@?[A-Za-z0-9_]{4,32}$/.test(text)
+          ? await store.findByUsername(text.replace(/^@/, ""))
+          : null;
       if (!target) return retry("Bunday foydalanuvchi topilmadi.");
       await setState(chatId, null);
-      await send(
-        chatId,
-        `👤 ${escapeHtml(target.first_name ?? "—")}` +
-          (target.username ? ` (@${escapeHtml(target.username)})` : "") +
-          `\n📞 ${escapeHtml(target.phone ?? "—")}\n` +
-          `${target.registered ? "✅ To'liq ro'yxatdan o'tgan" : "⏳ Ro'yxatdan o'tmagan"}\n` +
-          `🔗 Taklif qilgan: ${target.referrer_id ?? "—"}\n\n${accountText(target)}`,
-        { reply_markup: adminHomeKeyboard() },
-      );
+      await userCard(chatId, target);
       return;
     } else if (state === "adm:prizes") {
       const prizes = parsePrizes(text);
@@ -542,6 +626,15 @@ export function createBot(store: BotStore, tg: TgCall) {
     let user = await findUser(from.id);
     if (!user) user = await createUser(from, isStart ? parseReferrer(text, from.id) : null);
 
+    if (text === "/id") {
+      await send(chatId, `🆔 Sizning Telegram ID: <code>${from.id}</code>`);
+      return;
+    }
+    if (user.blocked && !isAdmin) {
+      await send(chatId, TEXT.blocked, { reply_markup: { remove_keyboard: true } });
+      return;
+    }
+
     if (isAdmin && text.startsWith("/") && !isStart && (await adminCommand(chatId, text))) return;
     if (isAdmin && text === BTN.admin) {
       await adminCommand(chatId, "/admin");
@@ -549,18 +642,28 @@ export function createBot(store: BotStore, tg: TgCall) {
     }
 
     if (isAdmin && user.state === "adm:cast" && !text.startsWith("/") && text !== BTN.back) {
-      await setState(from.id, null);
-      await send(chatId, "📣 Yuborish boshlandi. Tugagach natijasini yozaman.", {
-        reply_markup: adminHomeKeyboard(),
+      await setState(from.id, `adm:castok:${message.message_id}`);
+      const count = (await store.userIds()).filter((id) => id !== chatId).length;
+      await send(chatId, `📣 Yuqoridagi xabar <b>${count}</b> ta foydalanuvchiga yuborilsinmi?`, {
+        reply_markup: adminBroadcastKeyboard(message.message_id),
       });
-      // Not awaited: the bot keeps answering users while the broadcast runs.
-      void broadcast(chatId, message.message_id).catch((error) =>
-        console.error("Broadcast failed", error),
-      );
       return;
     }
 
-    if (isAdmin && user.state?.startsWith("adm:") && text && !text.startsWith("/")) {
+    // A menu button leaves a half-finished admin input instead of being read as its value.
+    const isMenuButton = Object.values(BTN).some((label) => label !== BTN.back && label === text);
+    if (isAdmin && user.state?.startsWith("adm:") && isMenuButton) {
+      await setState(from.id, null);
+      user = { ...user, state: null };
+    }
+
+    if (
+      isAdmin &&
+      user.state?.startsWith("adm:") &&
+      !user.state.startsWith("adm:castok:") &&
+      text &&
+      !text.startsWith("/")
+    ) {
       if (text === BTN.back) {
         await setState(from.id, null);
         await mainMenu(chatId);
@@ -744,14 +847,71 @@ export function createBot(store: BotStore, tg: TgCall) {
       const [, action = "", ...rest] = data.split(":");
       const arg = rest.join(":");
       let view: AdminView = "home";
+      if (action === "pending") {
+        const requests = await store.pendingWithdrawals(10);
+        if (requests.length === 0) {
+          await answer("Kutilayotgan so'rovlar yo'q.");
+          return;
+        }
+        await answer();
+        for (const request of requests) {
+          const payee = await findUser(request.tg_id);
+          await send(
+            chatId,
+            `💳 <b>Pul yechish so'rovi</b>\n👤 ${escapeHtml(payee?.first_name ?? "—")}\nID: ${request.tg_id}\n` +
+              `🏦 ${request.platform}\n🔢 Hisob: <code>${escapeHtml(request.account)}</code>\n💵 ${formatSum(request.amount)}`,
+            { reply_markup: decisionKeyboard(request.id) },
+          );
+        }
+        return;
+      }
+      if (action === "block" || action === "unblock") {
+        const id = Number(arg);
+        if (settings.adminIds.includes(id)) {
+          await answer("Adminni bloklab bo'lmaydi.");
+          return;
+        }
+        if (!(await findUser(id))) {
+          await answer("Foydalanuvchi topilmadi.");
+          return;
+        }
+        await store.setBlocked(id, action === "block");
+        await answer(action === "block" ? "⛔️ Bloklandi." : "✅ Blokdan chiqarildi.");
+        await userCard(chatId, (await findUser(id))!);
+        return;
+      }
+      if (action === "balu" && /^\d{1,15}$/.test(arg)) {
+        await answer();
+        await setState(from.id, `adm:balu:${arg}`);
+        await send(chatId, USER_BALANCE_PROMPT, { reply_markup: adminCancelKeyboard() });
+        return;
+      }
+      if (action === "castok") {
+        const state = (await findUser(from.id))?.state;
+        // The state is cleared first, so a second press cannot send the message twice.
+        if (state !== `adm:castok:${arg}`) {
+          await answer("Bu xabar allaqachon yuborilgan yoki bekor qilingan.");
+          return;
+        }
+        await setState(from.id, null);
+        await answer();
+        await send(chatId, "📣 Yuborish boshlandi. Tugagach natijasini yozaman.");
+        // Not awaited: the bot keeps answering users while the broadcast runs.
+        void broadcast(chatId, Number(arg)).catch((error) =>
+          console.error("Broadcast failed", error),
+        );
+        return;
+      }
       const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay", bal: "adm:bal", user: "adm:user", cast: "adm:cast", context: "adm:context", prizes: "adm:prizes" }[action];
       if (prompt) {
         await answer();
         await setState(from.id, prompt);
-        await send(chatId, `${ADMIN_PROMPT[prompt] ?? ""}\n\nBekor qilish: /admin`);
+        await send(chatId, ADMIN_PROMPT[prompt] ?? "", { reply_markup: adminCancelKeyboard() });
         return;
       }
       if (
+        action === "settings" ||
+        action === "stats" ||
         action === "admins" ||
         action === "plat" ||
         action === "ch" ||
@@ -760,6 +920,21 @@ export function createBot(store: BotStore, tg: TgCall) {
       ) {
         view = action;
       } else if (action === "con") {
+        // Starting messages everyone and stopping pays prizes, so both ask first.
+        await answer();
+        await send(
+          chatId,
+          settings.contestOn
+            ? "🛑 Konkurs yakunlansinmi? Mukofotlar g'oliblar balansiga qo'shiladi va hammaga xabar boradi."
+            : "▶️ Konkurs boshlansinmi? Hammaga xabar boradi.",
+          { reply_markup: adminContestConfirmKeyboard(settings.contestOn) },
+        );
+        return;
+      } else if (action === "conyes") {
+        if ((arg === "stop") !== settings.contestOn) {
+          await answer("Bu amal allaqachon bajarilgan.");
+          return;
+        }
         let notice: string;
         if (settings.contestOn) {
           const top = settings.contestStart
@@ -793,8 +968,8 @@ export function createBot(store: BotStore, tg: TgCall) {
         view = "contest";
       } else if (action === "deladmin") {
         const id = Number(arg);
-        if (id === from.id) {
-          await answer("O'zingizni olib tashlay olmaysiz.");
+        if (id === from.id || ownerIds.includes(id)) {
+          await answer("Bu adminni olib tashlab bo'lmaydi.");
           return;
         }
         await store.setSetting("admin_ids", settings.adminIds.filter((a) => a !== id).join(","));
@@ -885,6 +1060,10 @@ export function createBot(store: BotStore, tg: TgCall) {
     }
 
     const user = (await findUser(from.id)) ?? (await createUser(from, null));
+    if (user.blocked) {
+      await answer(TEXT.blocked);
+      return;
+    }
 
     if (data === "check") {
       if (!user.phone) {

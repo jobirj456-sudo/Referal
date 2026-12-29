@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS bot_users (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS registered_at timestamptz;
+ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS blocked boolean NOT NULL DEFAULT false;
 CREATE TABLE IF NOT EXISTS bot_channels (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   chat_id text NOT NULL UNIQUE,
@@ -51,7 +52,7 @@ BEGIN
   END IF;
   UPDATE bot_users
      SET balance = balance + p_bonus, referrals_count = referrals_count + 1
-   WHERE tg_id = v_ref;
+   WHERE tg_id = v_ref AND NOT blocked;
   IF NOT FOUND THEN
     RETURN NULL;
   END IF;
