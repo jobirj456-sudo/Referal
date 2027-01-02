@@ -10,7 +10,10 @@ import {
   parseAmount,
   parseBalanceChange,
   parseChannel,
+  contestWinners,
   parsePrizes,
+  parseWinners,
+  setPrize,
 } from "./rules";
 
 test("withdrawal needs at least the minimum the admin set", () => {
@@ -65,4 +68,26 @@ test("the admin sets prizes for up to ten places", () => {
   expect(parsePrizes("1 2 3 4 5 6 7 8 9 10 11")).toBeNull();
   expect(parsePrizes("0 0")).toBeNull();
   expect(parsePrizes("ming")).toBeNull();
+});
+
+test("the admin sets one place's prize at a time", () => {
+  expect(setPrize([], 1, 50000)).toEqual([50000]);
+  expect(setPrize([50000], 3, 20000)).toEqual([50000, 0, 20000]);
+  expect(setPrize([50000, 0, 20000], 3, 0)).toEqual([50000]);
+  expect(setPrize([50000], 1, 0)).toEqual([]);
+});
+
+test("only places with a prize wait for the admin's confirmation", () => {
+  const top = [
+    { tg_id: 1, first_name: "Ali", count: 9 },
+    { tg_id: 2, first_name: "Vali", count: 5 },
+    { tg_id: 3, first_name: null, count: 1 },
+  ];
+  const winners = contestWinners(top, [50000, 0, 20000]);
+  expect(winners).toEqual([
+    { tg_id: 1, first_name: "Ali", place: 1, prize: 50000 },
+    { tg_id: 3, first_name: null, place: 3, prize: 20000 },
+  ]);
+  expect(parseWinners(JSON.stringify(winners))).toEqual(winners);
+  expect(parseWinners("buzilgan")).toEqual([]);
 });

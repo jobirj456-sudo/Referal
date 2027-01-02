@@ -43,6 +43,10 @@ export async function createPgStore(
     async deleteSetting(key) {
       await sql`DELETE FROM bot_settings WHERE key = ${key}`;
     },
+    async takeSetting(key) {
+      const rows = await sql`DELETE FROM bot_settings WHERE key = ${key} RETURNING value`;
+      return rows[0] ? String(rows[0].value) : null;
+    },
     async findUser(tgId) {
       const rows = await sql`SELECT * FROM bot_users WHERE tg_id = ${tgId}`;
       return rows[0] ? toUser(rows[0]) : null;

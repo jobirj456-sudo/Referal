@@ -19,6 +19,11 @@ import {
   percent,
   adminChannelsKeyboard,
   adminContestKeyboard,
+  adminPrizesKeyboard,
+  contestWinners,
+  parseWinners,
+  setPrize,
+  winnersText,
   adminHomeKeyboard,
   adminPayKeyboard,
   adminPlatformsKeyboard,
@@ -89,6 +94,8 @@ export type BotStore = {
   settings(): Promise<{ key: string; value: string }[]>;
   setSetting(key: string, value: string): Promise<void>;
   deleteSetting(key: string): Promise<void>;
+  /** Removes a setting and returns what it held, atomically: only one caller gets the value. */
+  takeSetting(key: string): Promise<string | null>;
   findUser(tgId: number): Promise<BotUser | null>;
   /** Does nothing when the user already exists. */
   insertUser(
@@ -204,6 +211,8 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
       contestPrizes: parsePrizes(map.get("contest_prizes") ?? "") ?? [],
       /** The final ranking of the last finished contest, already formatted. */
       contestResult: map.get("contest_result") ?? null,
+      /** Winners of the finished contest whose prizes wait for an admin's confirmation. */
+      contestPending: parseWinners(map.get("contest_pending")),
     };
   }
 
@@ -288,7 +297,7 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
     return send(chatId, TEXT.mainMenu, { reply_markup: await menuKeyboard(chatId) });
   }
 
-  type AdminView = "home" | "settings" | "stats" | "admins" | "plat" | "ch" | "pay" | "contest";
+  type AdminView = "home" | "settings" | "stats" | "admins" | "plat" | "ch" | "pay" | "contest" | "prizes";
 
   /** One screen of the admin panel, built from the current settings. */
   async function adminView(view: AdminView, selfId: number) {
@@ -336,11 +345,22 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
             `<b>Matn:</b>\n${escapeHtml(settings.contestText)}\n\n` +
             `<b>Pul mukofotlari:</b>\n${prizesText(settings.contestPrizes)}\n\n` +
             `<b>${settings.contestOn ? "Reyting" : "Oxirgi konkurs natijasi"}:</b>\n${board}\n\n` +
+            (settings.contestPending.length > 0
+              ? `⏳ <b>Tasdiqlash kutilmoqda</b> — mukofotlar hali berilmagan:\n${winnersText(settings.contestPending)}\n\n` +
+                `Tekshirib chiqing: nohalol qatnashganni ro'yxatdan chiqaring, so'ng «Tasdiqlash»ni bosing.\n\n`
+              : "") +
             `Yoqilganda hammaga xabar boradi va menyuda «${BTN.contest}» tugmasi chiqadi. ` +
             `Har safar yoqilganda hisob noldan boshlanadi. O'chirilganda mukofotlar g'oliblar balansiga o'zi tushadi.`,
-          reply_markup: adminContestKeyboard(settings.contestOn),
+          reply_markup: adminContestKeyboard(settings.contestOn, settings.contestPending),
         };
       }
+      case "prizes":
+        return {
+          text:
+            `💰 <b>Pul mukofotlari</b>\n\n${prizesText(settings.contestPrizes)}\n\n` +
+            `O'rinni bosing va faqat summani yuboring. Mukofotni olib tashlash uchun 0 yuboring.`,
+          reply_markup: adminPrizesKeyboard(settings.contestPrizes),
+        };
       case "pay":
         return {
           text:
@@ -428,8 +448,6 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
     "adm:cast":
       "📣 Hamma foydalanuvchilarga yuboriladigan xabarni yuboring (matn, rasm yoki video bo'lishi mumkin).",
     "adm:context": "🏆 Konkurs matnini yuboring: shartlar va muddat.",
-    "adm:prizes":
-      "💰 1-o'rindan boshlab mukofotlarni so'mda, oralarini bo'sh joy bilan yuboring (10 tagacha).\nNamuna: 50000 30000 20000 10000 10000 5000 5000 5000 5000 5000",
     "adm:ch":
       "📢 Majburiy obuna kanalini yuboring.\nNamuna: @kanal\nYopiq kanal uchun: -1001234567890 https://t.me/+havola",
     "adm:pay":
@@ -437,11 +455,20 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
   };
 
   /** Handles the value an admin typed after pressing a panel button. */
+  const prizePrompt = (place: number) =>
+    `💰 <b>${place}-o'rin</b> uchun mukofot summasini so'mda yuboring.\nNamuna: 50000\nMukofotsiz qoldirish uchun: 0`;
+  const prizeCancel = {
+    inline_keyboard: [[{ text: "✖️ Bekor qilish", callback_data: "a:prizes" }]],
+  };
+
   async function adminInput(chatId: number, state: string, text: string) {
+    const prizePlace = state.startsWith("adm:prize:") ? Number(state.slice(10)) : 0;
     const retry = (reason: string) =>
-      send(chatId, `❌ ${reason}\n\n${ADMIN_PROMPT[state] ?? USER_BALANCE_PROMPT}`, {
-        reply_markup: adminCancelKeyboard(),
-      });
+      prizePlace
+        ? send(chatId, `❌ ${reason}\n\n${prizePrompt(prizePlace)}`, { reply_markup: prizeCancel })
+        : send(chatId, `❌ ${reason}\n\n${ADMIN_PROMPT[state] ?? USER_BALANCE_PROMPT}`, {
+            reply_markup: adminCancelKeyboard(),
+          });
     let view: AdminView = "home";
     // "Change balance" on a user card: only the amount is typed, the id comes from the state.
     if (state.startsWith("adm:balu:")) {
@@ -481,11 +508,14 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
       await setState(chatId, null);
       await userCard(chatId, target);
       return;
-    } else if (state === "adm:prizes") {
-      const prizes = parsePrizes(text);
-      if (!prizes) return retry("Faqat sonlar yuboring, 10 tadan ko'p bo'lmasin.");
-      await store.setSetting("contest_prizes", prizes.join(" "));
-      view = "contest";
+    } else if (prizePlace >= 1 && prizePlace <= CONTEST_PLACES) {
+      const digits = text.replace(/[\s.,_']/g, "");
+      if (!/^\d{1,9}$/.test(digits)) return retry("Faqat son yuboring.");
+      const { contestPrizes } = await getSettings();
+      const prizes = setPrize(contestPrizes, prizePlace, Number(digits));
+      if (prizes.length > 0) await store.setSetting("contest_prizes", prizes.join(" "));
+      else await store.deleteSetting("contest_prizes");
+      view = "prizes";
     } else if (state === "adm:context") {
       if (text.length > 1500) return retry("Matn juda uzun (1500 belgidan oshmasin).");
       await store.setSetting("contest_text", text);
@@ -902,14 +932,23 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
         );
         return;
       }
-      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay", bal: "adm:bal", user: "adm:user", cast: "adm:cast", context: "adm:context", prizes: "adm:prizes" }[action];
+      const prompt = { addadmin: "adm:admin", min: "adm:min", bonus: "adm:bonus", addch: "adm:ch", setpay: "adm:pay", bal: "adm:bal", user: "adm:user", cast: "adm:cast", context: "adm:context" }[action];
       if (prompt) {
         await answer();
         await setState(from.id, prompt);
         await send(chatId, ADMIN_PROMPT[prompt] ?? "", { reply_markup: adminCancelKeyboard() });
         return;
       }
+      if (action === "prize") {
+        const place = Number(arg);
+        await answer();
+        if (!Number.isInteger(place) || place < 1 || place > CONTEST_PLACES) return;
+        await setState(from.id, `adm:prize:${place}`);
+        await send(chatId, prizePrompt(place), { reply_markup: prizeCancel });
+        return;
+      }
       if (
+        action === "prizes" ||
         action === "settings" ||
         action === "stats" ||
         action === "admins" ||
@@ -919,13 +958,50 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
         action === "contest"
       ) {
         view = action;
+      } else if (action === "prizeclr") {
+        await store.deleteSetting("contest_prizes");
+        view = "prizes";
+      } else if (action === "conpay") {
+        // Taken atomically, so two admins pressing at once cannot pay twice.
+        const winners = parseWinners(await store.takeSetting("contest_pending"));
+        if (winners.length === 0) {
+          await answer("Tasdiqlanadigan mukofot yo'q yoki allaqachon berilgan.");
+          return;
+        }
+        const lines: string[] = [];
+        for (const winner of winners) {
+          const balance = await store.addBalance(winner.tg_id, winner.prize);
+          lines.push(
+            `${balance === null ? "⚠️" : "✅"} ${winner.place}-o'rin — <code>${winner.tg_id}</code>: ${formatSum(winner.prize)}` +
+              (balance === null ? " (foydalanuvchi topilmadi)" : ""),
+          );
+          if (balance !== null)
+            await sendSafe(
+              winner.tg_id,
+              `🎉 Tabriklaymiz! Konkursda ${winner.place}-o'rinni egalladingiz.\n\n🎁 Hisobingizga ${formatSum(winner.prize)} qo'shildi.\n💵 Balansingiz: ${formatSum(balance)}`,
+            );
+        }
+        await send(chatId, `🏆 <b>Mukofotlar berildi</b>\n\n${lines.join("\n")}`);
+        view = "contest";
+      } else if (action === "conrm") {
+        const rest = settings.contestPending.filter((w) => w.tg_id !== Number(arg));
+        if (rest.length > 0) await store.setSetting("contest_pending", JSON.stringify(rest));
+        else await store.deleteSetting("contest_pending");
+        view = "contest";
+      } else if (action === "conno") {
+        await store.deleteSetting("contest_pending");
+        view = "contest";
       } else if (action === "con") {
-        // Starting messages everyone and stopping pays prizes, so both ask first.
+        if (settings.contestPending.length > 0) {
+          await answer("Avval oldingi konkurs g'oliblarini tasdiqlang yoki bekor qiling.");
+          return;
+        }
+        // Starting and stopping message everyone, so both ask first.
         await answer();
         await send(
           chatId,
           settings.contestOn
-            ? "🛑 Konkurs yakunlansinmi? Mukofotlar g'oliblar balansiga qo'shiladi va hammaga xabar boradi."
+            ? "🛑 Konkurs yakunlansinmi? Hammaga natija boradi. Mukofotlar faqat siz g'oliblarni tasdiqlaganingizdan keyin beriladi."
             : "▶️ Konkurs boshlansinmi? Hammaga xabar boradi.",
           { reply_markup: adminContestConfirmKeyboard(settings.contestOn) },
         );
@@ -933,6 +1009,10 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
       } else if (action === "conyes") {
         if ((arg === "stop") !== settings.contestOn) {
           await answer("Bu amal allaqachon bajarilgan.");
+          return;
+        }
+        if (settings.contestPending.length > 0) {
+          await answer("Avval oldingi konkurs g'oliblarini tasdiqlang yoki bekor qiling.");
           return;
         }
         let notice: string;
@@ -943,18 +1023,14 @@ export function createBot(store: BotStore, tg: TgCall, ownerIds: number[] = []) 
           await store.deleteSetting("contest_on");
           const board = contestBoard(top, settings.contestPrizes);
           await store.setSetting("contest_result", board);
-          // Winners get their prize on the balance right away.
-          for (const [index, winner] of top.entries()) {
-            const prize = settings.contestPrizes[index] ?? 0;
-            if (prize <= 0) continue;
-            const balance = await store.addBalance(winner.tg_id, prize);
-            if (balance !== null)
-              await sendSafe(
-                winner.tg_id,
-                `🎉 Tabriklaymiz! Konkursda ${index + 1}-o'rinni egalladingiz.\n\n🎁 Hisobingizga ${formatSum(prize)} qo'shildi.\n💵 Balansingiz: ${formatSum(balance)}`,
-              );
-          }
-          notice = `🏁 <b>Referal konkurs yakunlandi!</b>\n\n<b>Natijalar:</b>\n${board}`;
+          // Nothing is credited here: prizes wait until an admin confirms the winners.
+          const winners = contestWinners(top, settings.contestPrizes);
+          if (winners.length > 0) await store.setSetting("contest_pending", JSON.stringify(winners));
+          notice =
+            `🏁 <b>Referal konkurs yakunlandi!</b>\n\n<b>Natijalar:</b>\n${board}` +
+            (winners.length > 0
+              ? `\n\n⏳ Mukofotlar admin natijalarni tekshirib tasdiqlagach beriladi.`
+              : "");
         } else {
           await store.setSetting("contest_start", new Date().toISOString());
           await store.setSetting("contest_on", "1");

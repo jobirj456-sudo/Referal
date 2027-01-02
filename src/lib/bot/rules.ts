@@ -141,6 +141,61 @@ export function parsePrizes(text: string): number[] | null {
   return prizes.some((prize) => prize > 0) ? prizes : null;
 }
 
+/** The prize list after one place gets a new amount; 0 removes that place's prize. */
+export function setPrize(prizes: readonly number[], place: number, amount: number): number[] {
+  const next = Array.from({ length: CONTEST_PLACES }, (_, index) => prizes[index] ?? 0);
+  next[place - 1] = amount;
+  while (next.length > 0 && next[next.length - 1] === 0) next.pop();
+  return next;
+}
+
+export type ContestWinner = { tg_id: number; first_name: string | null; place: number; prize: number };
+
+/** Who is owed a prize when the contest ends. Nothing is paid until an admin confirms. */
+export function contestWinners(
+  top: { tg_id: number; first_name: string | null }[],
+  prizes: readonly number[],
+): ContestWinner[] {
+  return top
+    .slice(0, CONTEST_PLACES)
+    .map((row, index) => ({
+      tg_id: row.tg_id,
+      first_name: row.first_name,
+      place: index + 1,
+      prize: prizes[index] ?? 0,
+    }))
+    .filter((winner) => winner.prize > 0);
+}
+
+/** Reads the saved list of winners waiting for confirmation; anything malformed is dropped. */
+export function parseWinners(json: string | null | undefined): ContestWinner[] {
+  if (!json) return [];
+  try {
+    const list: unknown = JSON.parse(json);
+    if (!Array.isArray(list)) return [];
+    return list.filter(
+      (w): w is ContestWinner =>
+        typeof w === "object" &&
+        w !== null &&
+        Number.isSafeInteger(w.tg_id) &&
+        Number.isSafeInteger(w.place) &&
+        Number.isSafeInteger(w.prize) &&
+        w.prize > 0,
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function winnersText(winners: readonly ContestWinner[]): string {
+  return winners
+    .map(
+      (w) =>
+        `${w.place}-o'rin — ${escapeHtml(w.first_name ?? "Foydalanuvchi")} (<code>${w.tg_id}</code>) — ${formatSum(w.prize)}`,
+    )
+    .join("\n");
+}
+
 /** The prize list by place, or a note that no prizes are set. */
 export function prizesText(prizes: readonly number[]): string {
   const lines = prizes
@@ -386,19 +441,51 @@ export function adminChannelsKeyboard(channels: { chat_id: string }[]) {
   return { inline_keyboard: rows };
 }
 
-export function adminContestKeyboard(on: boolean) {
-  return {
-    inline_keyboard: [
-      [
-        on
-          ? { text: "🛑 Konkursni o'chirish", callback_data: "a:con", style: "danger" }
-          : { text: "▶️ Konkursni yoqish", callback_data: "a:con", style: "success" },
-      ],
-      [{ text: "💰 Pul mukofotlari (1–10 o'rin)", callback_data: "a:prizes", style: "primary" }],
-      [{ text: "✏️ Konkurs matni (shartlar)", callback_data: "a:context" }],
-      backRow,
-    ] satisfies InlineButton[][],
+export function adminContestKeyboard(on: boolean, pending: readonly ContestWinner[] = []) {
+  const rows: InlineButton[][] = [];
+  if (pending.length > 0) {
+    rows.push(
+      [{ text: "✅ G'oliblarni tasdiqlash va mukofot berish", callback_data: "a:conpay", style: "success" }],
+      ...pending.map((w): InlineButton[] => [
+        {
+          text: `➖ ${w.place}-o'rin: ${w.first_name ?? w.tg_id} — ro'yxatdan chiqarish`,
+          callback_data: `a:conrm:${w.tg_id}`,
+        },
+      ]),
+      [{ text: "❌ Mukofotlarni bekor qilish", callback_data: "a:conno", style: "danger" }],
+    );
+  } else {
+    rows.push([
+      on
+        ? { text: "🛑 Konkursni tugatish", callback_data: "a:con", style: "danger" }
+        : { text: "▶️ Konkursni yoqish", callback_data: "a:con", style: "success" },
+    ]);
+  }
+  rows.push(
+    [{ text: "💰 Pul mukofotlari (1–10 o'rin)", callback_data: "a:prizes", style: "primary" }],
+    [{ text: "✏️ Konkurs matni (shartlar)", callback_data: "a:context" }],
+    backRow,
+  );
+  return { inline_keyboard: rows };
+}
+
+/** One button per place: tap a place, then send just that amount. */
+export function adminPrizesKeyboard(prizes: readonly number[]) {
+  const button = (place: number): InlineButton => {
+    const prize = prizes[place - 1] ?? 0;
+    return {
+      text: `${place}-o'rin: ${prize > 0 ? formatSum(prize) : "—"}`,
+      callback_data: `a:prize:${place}`,
+      ...(prize > 0 ? { style: "success" as const } : {}),
+    };
   };
+  const rows: InlineButton[][] = [];
+  for (let place = 1; place <= CONTEST_PLACES; place += 2) rows.push([button(place), button(place + 1)]);
+  rows.push(
+    [{ text: "🗑 Hammasini tozalash", callback_data: "a:prizeclr", style: "danger" }],
+    [{ text: "⬅️ Konkursga qaytish", callback_data: "a:contest" }],
+  );
+  return { inline_keyboard: rows };
 }
 
 export function adminPayKeyboard(hasChannel: boolean) {
